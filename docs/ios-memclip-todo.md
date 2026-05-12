@@ -19,7 +19,7 @@ Build MemClip, an iOS AI memory assistant inspired by OPPO XiaoBu Memory: captur
 - [ ] Bill memory: capture receipts/orders, classify expenses, detect duplicates, and show monthly trends.
 - [ ] Pickup code memory: save pickup codes and surface them while waiting.
 - [ ] Structured recognition: detect schedules, todos, contacts, locations, links, prices, and other entities.
-- [ ] Cloud sync: sync memories, collections, and embeddings across devices.
+- [ ] Cloud sync: sync recognized memories and local attachments through iCloud Drive.
 
 ## Phase 1 Scope
 
@@ -144,3 +144,23 @@ Proposed solution for a future pass:
 - Provides OpenAI API configuration through the Responses API.
 - Provides custom OpenAI-compatible API configuration for user-supplied endpoints, keys, and models.
 - Keeps URL content extraction best-effort; richer Weibo/Xiaohongshu extraction is deferred to the plan above.
+
+## iCloud Drive Sync
+
+Status: code retained but disabled until a paid Apple Developer Program team is available.
+
+- MemClip keeps the local App Group store as the primary runtime store so share imports keep working offline.
+- When iCloud is available, the app mirrors `memories.json` and local attachment files into `iCloud.benef1t.MemClip/Documents/MemClipStore`.
+- On launch, MemClip restores the newer iCloud snapshot into the local store and rewrites attachment paths to the current device's local container.
+- API keys and custom API provider settings are intentionally not included in iCloud Drive sync.
+- Current conflict policy is latest snapshot wins. A future multi-device editing pass should add tombstones and item-level merge metadata if deletion/edit conflicts become common.
+- The feature is currently disabled with `AppConstants.isICloudDriveSyncEnabled = false`, and iCloud entitlements / `NSUbiquitousContainers` are intentionally omitted to keep the app usable with a free Personal Team.
+
+## Personal Team Test Mode
+
+Status: active until a paid Apple Developer Program team is available.
+
+- URL Share Extension source and target are retained, but the main `MemClip` target no longer embeds or depends on the extension while testing with a free Personal Team.
+- App Group entitlements are intentionally omitted from the main app and URL Share Extension entitlements files.
+- Runtime App Group lookup is disabled with `AppConstants.isAppGroupSharingEnabled = false`, so the repository uses the local Application Support fallback.
+- Re-enable URL sharing later by restoring the App Group entitlement, setting `isAppGroupSharingEnabled = true`, and adding the extension back to the main app's embedded app extensions/dependencies.

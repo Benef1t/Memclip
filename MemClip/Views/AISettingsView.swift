@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AISettingsView: View {
     @ObservedObject var settingsStore: AIProviderSettingsStore
+    @ObservedObject var memoryStore: MemoryStore
     @Environment(\.dismiss) private var dismiss
     @State private var isTestingAPI = false
     @State private var testResult: AIProviderConnectionTestResult?
@@ -52,8 +53,12 @@ struct AISettingsView: View {
 
                     apiTestSection
                 }
+
+                if AppConstants.isICloudDriveSyncEnabled {
+                    iCloudDriveSection
+                }
             }
-            .navigationTitle("AI 设置")
+            .navigationTitle("设置")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") {
@@ -64,6 +69,42 @@ struct AISettingsView: View {
         }
         .onDisappear {
             cancelAPITest()
+        }
+    }
+
+    private var iCloudDriveSection: some View {
+        Section {
+            HStack(spacing: 12) {
+                Image(systemName: memoryStore.iCloudSyncStatus.systemImage)
+                    .font(.title3)
+                    .foregroundStyle(.blue)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(memoryStore.iCloudSyncStatus.title)
+                        .font(.headline)
+                    Text(memoryStore.iCloudSyncStatus.detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                if case .syncing = memoryStore.iCloudSyncStatus {
+                    ProgressView()
+                        .controlSize(.small)
+                }
+            }
+            .padding(.vertical, 4)
+
+            Button {
+                memoryStore.syncWithICloudDrive()
+            } label: {
+                Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
+            }
+        } header: {
+            Text("iCloud Drive")
+        } footer: {
+            Text("已识别的记忆和本地附件会同步到 iCloud Drive 的 MemClip 文件夹。API Key 和自定义 API 设置只保存在本机。")
         }
     }
 

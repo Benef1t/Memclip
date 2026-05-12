@@ -3,11 +3,18 @@ import UniformTypeIdentifiers
 
 final class MemoryRepository {
     private let fileManager: FileManager
+    private let iCloudSyncService: ICloudDriveSyncService
+    private let database: MemorySQLiteStore
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 
     init(fileManager: FileManager = .default) {
         self.fileManager = fileManager
+        self.iCloudSyncService = ICloudDriveSyncService(fileManager: fileManager)
+        self.database = MemorySQLiteStore(
+            storeDirectory: Self.databaseStoreDirectory(fileManager: fileManager),
+            fileManager: fileManager
+        )
         self.encoder = JSONEncoder()
         self.decoder = JSONDecoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -17,10 +24,7 @@ final class MemoryRepository {
 
     func loadItems() -> [MemoryItem] {
         do {
-            let url = try storeFileURL()
-            guard fileManager.fileExists(atPath: url.path) else { return [] }
-            let data = try Data(contentsOf: url)
-            return try decoder.decode([MemoryItem].self, from: data)
+            return normalizedTagItems(try database.loadItems())
                 .sorted { $0.updatedAt > $1.updatedAt }
         } catch {
             print("Failed to load memories: \(error)")
@@ -30,13 +34,87 @@ final class MemoryRepository {
 
     func saveItems(_ items: [MemoryItem]) {
         do {
-            let url = try storeFileURL()
-            try ensureDirectory(url.deletingLastPathComponent())
-            let data = try encoder.encode(items.sorted { $0.updatedAt > $1.updatedAt })
-            try data.write(to: url, options: [.atomic])
+            let normalizedItems = normalizedTagItems(items)
+            try database.saveItems(normalizedItems.sorted { $0.updatedAt > $1.updatedAt })
         } catch {
             print("Failed to save memories: \(error)")
         }
+    }
+
+    func searchItemIDs(matching query: String) -> [MemoryItem.ID]? {
+        do {
+            return try database.searchItemIDs(matching: query)
+        } catch {
+            print("Failed to search memories: \(error)")
+            return nil
+        }
+    }
+
+    func exportArchiveData(items: [MemoryItem]) throws -> Data {
+        let normalizedItems = normalizedTagItems(items)
+        let archive = MemClipArchivePayload(
+            version: 1,
+            exportedAt: Date(),
+            items: normalizedItems.sorted { $0.updatedAt > $1.updatedAt },
+            attachments: archiveAttachments(for: normalizedItems)
+        )
+        return try encoder.encode(archive)
+    }
+
+    func importArchiveData(_ data: Data, mergingWith localItems: [MemoryItem]) throws -> MemClipArchiveImportResult {
+        let decodedImportedItems: [MemoryItem]
+        let archivedAttachments: [MemClipArchiveAttachmentPayload]
+
+        if let archive = try? decoder.decode(MemClipArchivePayload.self, from: data) {
+            decodedImportedItems = archive.items
+            archivedAttachments = archive.attachments
+        } else {
+            decodedImportedItems = try decoder.decode([MemoryItem].self, from: data)
+            archivedAttachments = []
+        }
+
+        let importedItems = normalizedTagItems(decodedImportedItems)
+        let attachmentsByItemID = Dictionary(grouping: archivedAttachments, by: \.itemID)
+        var mergedByID = Dictionary(uniqueKeysWithValues: normalizedTagItems(localItems).map { ($0.id, $0) })
+        var importedIDs: [MemoryItem.ID] = []
+
+        for importedItem in importedItems {
+            var restoredItem = importedItem
+            if let attachments = attachmentsByItemID[importedItem.id], !attachments.isEmpty {
+                restoredItem.attachments = restoreArchivedAttachments(attachments, for: importedItem)
+            } else {
+                restoredItem.attachments = restoreLegacyAttachments(importedItem.attachments, for: importedItem)
+            }
+
+            if let existing = mergedByID[restoredItem.id], existing.updatedAt > restoredItem.updatedAt {
+                continue
+            }
+
+            mergedByID[restoredItem.id] = restoredItem
+            importedIDs.append(restoredItem.id)
+        }
+
+        let mergedItems = Array(mergedByID.values).sorted { $0.updatedAt > $1.updatedAt }
+        saveItems(mergedItems)
+        return MemClipArchiveImportResult(importedIDs: importedIDs, itemCount: importedItems.count)
+    }
+
+    func importItemsFromICloud(localItems: [MemoryItem]) async throws -> ICloudImportResult {
+        let result = try await iCloudSyncService.importSnapshot(
+            localItems: normalizedTagItems(localItems),
+            localStoreDirectory: storeDirectory()
+        )
+        return ICloudImportResult(
+            items: normalizedTagItems(result.items),
+            didUpdateLocalStore: result.didUpdateLocalStore
+        )
+    }
+
+    func exportItemsToICloud(_ items: [MemoryItem]) async throws {
+        try await iCloudSyncService.exportSnapshot(
+            items: normalizedTagItems(items),
+            localStoreDirectory: storeDirectory()
+        )
     }
 
     func copyAttachment(from sourceURL: URL, for itemID: UUID, preferredKind: AttachmentKind? = nil) throws -> CaptureAttachment {
@@ -55,7 +133,7 @@ final class MemoryRepository {
         return CaptureAttachment(
             kind: preferredKind ?? attachmentKind(for: destination, contentType: values?.contentType),
             filename: filename,
-            localPath: destination.path,
+            localPath: MemClipStoragePaths.attachmentRelativePath(itemID: itemID, filename: filename),
             originalURL: sourceURL,
             uniformTypeIdentifier: values?.contentType?.identifier,
             byteCount: values?.fileSize
@@ -78,7 +156,7 @@ final class MemoryRepository {
         return CaptureAttachment(
             kind: kind,
             filename: safeName,
-            localPath: destination.path,
+            localPath: MemClipStoragePaths.attachmentRelativePath(itemID: itemID, filename: safeName),
             originalURL: originalURL,
             uniformTypeIdentifier: uniformTypeIdentifier,
             byteCount: data.count
@@ -144,20 +222,185 @@ final class MemoryRepository {
         }
     }
 
-    private func storeFileURL() throws -> URL {
-        try storeDirectory().appendingPathComponent(AppConstants.memoryStoreFileName)
+    private func repairAttachmentPaths(in items: [MemoryItem]) throws -> (items: [MemoryItem], didRepair: Bool) {
+        let currentStoreDirectory = try storeDirectory()
+        var didRepair = false
+
+        let repairedItems = items.map { item in
+            var repairedItem = item
+            repairedItem.attachments = item.attachments.map { attachment in
+                repairAttachmentPath(
+                    attachment,
+                    itemID: item.id,
+                    currentStoreDirectory: currentStoreDirectory,
+                    didRepair: &didRepair
+                )
+            }
+            return repairedItem
+        }
+
+        return (repairedItems, didRepair)
+    }
+
+    private func repairAttachmentPath(
+        _ attachment: CaptureAttachment,
+        itemID: UUID,
+        currentStoreDirectory: URL,
+        didRepair: inout Bool
+    ) -> CaptureAttachment {
+        var repaired = attachment
+        let expectedRelativePath = MemClipStoragePaths.attachmentRelativePath(itemID: itemID, filename: attachment.filename)
+        let expectedURL = currentStoreDirectory.appendingPathComponent(expectedRelativePath)
+
+        guard let localPath = attachment.localPath, !localPath.isEmpty else {
+            if fileManager.fileExists(atPath: expectedURL.path) {
+                repaired.localPath = expectedRelativePath
+                didRepair = true
+            }
+            return repaired
+        }
+
+        if !localPath.hasPrefix("/") {
+            let resolvedURL = currentStoreDirectory.appendingPathComponent(localPath)
+            if fileManager.fileExists(atPath: resolvedURL.path) {
+                return repaired
+            }
+
+            if fileManager.fileExists(atPath: expectedURL.path) {
+                repaired.localPath = expectedRelativePath
+                didRepair = true
+            }
+            return repaired
+        }
+
+        if fileManager.fileExists(atPath: expectedURL.path) {
+            repaired.localPath = expectedRelativePath
+            didRepair = true
+            return repaired
+        }
+
+        let absoluteURL = URL(fileURLWithPath: localPath)
+        guard fileManager.fileExists(atPath: absoluteURL.path) else {
+            return repaired
+        }
+
+        do {
+            try ensureDirectory(expectedURL.deletingLastPathComponent())
+            if !fileManager.fileExists(atPath: expectedURL.path) {
+                try fileManager.copyItem(at: absoluteURL, to: expectedURL)
+            }
+            repaired.localPath = expectedRelativePath
+            didRepair = true
+        } catch {
+            print("Failed to repair attachment path for \(attachment.filename): \(error)")
+        }
+
+        return repaired
+    }
+
+    private func archiveAttachments(for items: [MemoryItem]) -> [MemClipArchiveAttachmentPayload] {
+        var payloads: [MemClipArchiveAttachmentPayload] = []
+
+        for item in items {
+            for attachment in item.attachments {
+                let archivedData = archiveData(for: attachment)
+                payloads.append(
+                    MemClipArchiveAttachmentPayload(
+                        itemID: item.id,
+                        attachmentID: attachment.id,
+                        kind: attachment.kind,
+                        filename: attachment.filename,
+                        originalURL: attachment.originalURL,
+                        uniformTypeIdentifier: attachment.uniformTypeIdentifier ?? archivedData.uniformTypeIdentifier,
+                        extractedText: attachment.extractedText,
+                        dataBase64: archivedData.data?.base64EncodedString()
+                    )
+                )
+            }
+        }
+
+        return payloads
+    }
+
+    private func restoreArchivedAttachments(
+        _ attachments: [MemClipArchiveAttachmentPayload],
+        for item: MemoryItem
+    ) -> [CaptureAttachment] {
+        var restoredAttachments: [CaptureAttachment] = []
+
+        for archived in attachments {
+            var restored: CaptureAttachment?
+            if let dataBase64 = archived.dataBase64, let data = Data(base64Encoded: dataBase64) {
+                restored = try? saveAttachmentData(
+                    data,
+                    filename: archived.filename,
+                    kind: archived.kind,
+                    for: item.id,
+                    uniformTypeIdentifier: archived.uniformTypeIdentifier,
+                    originalURL: archived.originalURL
+                )
+            } else if let original = item.attachments.first(where: { $0.id == archived.attachmentID }) {
+                var copy = original
+                copy.localPath = nil
+                restored = copy
+            }
+
+            guard var attachment = restored else { continue }
+            attachment.id = archived.attachmentID
+            attachment.extractedText = archived.extractedText
+            restoredAttachments.append(attachment)
+        }
+
+        return restoredAttachments
+    }
+
+    private func restoreLegacyAttachments(_ attachments: [CaptureAttachment], for item: MemoryItem) -> [CaptureAttachment] {
+        var restoredAttachments: [CaptureAttachment] = []
+
+        for attachment in attachments {
+            var restored: CaptureAttachment?
+            if let localURL = attachment.localURL,
+               fileManager.fileExists(atPath: localURL.path),
+               let data = try? Data(contentsOf: localURL) {
+                restored = try? saveAttachmentData(
+                    data,
+                    filename: attachment.filename,
+                    kind: storedKind(for: attachment.kind),
+                    for: item.id,
+                    uniformTypeIdentifier: attachment.uniformTypeIdentifier,
+                    originalURL: attachment.originalURL
+                )
+            } else {
+                var copy = attachment
+                copy.localPath = nil
+                restored = copy
+            }
+
+            guard var restoredAttachment = restored else { continue }
+            restoredAttachment.id = attachment.id
+            restoredAttachment.extractedText = attachment.extractedText
+            restoredAttachments.append(restoredAttachment)
+        }
+
+        return restoredAttachments
+    }
+
+    private func archiveData(for attachment: CaptureAttachment) -> (data: Data?, uniformTypeIdentifier: String?) {
+        if let localURL = attachment.localURL,
+           fileManager.fileExists(atPath: localURL.path),
+           let data = try? Data(contentsOf: localURL) {
+            return (data, attachment.uniformTypeIdentifier)
+        }
+
+        return (nil, nil)
+    }
+
+    private func storedKind(for kind: AttachmentKind) -> AttachmentKind {
+        kind == .remoteImage ? .image : kind
     }
 
     private func storeDirectory() throws -> URL {
-        let base: URL
-        if let sharedURL = sharedContainerURL() {
-            base = sharedURL
-        } else {
-            base = try fallbackContainerURL()
-        }
-        let directory = base.appendingPathComponent(AppConstants.storeDirectoryName, isDirectory: true)
-        try ensureDirectory(directory)
-        return directory
+        try MemClipStoragePaths.storeDirectory(fileManager: fileManager)
     }
 
     private func pendingShareDirectory() throws -> URL {
@@ -173,11 +416,7 @@ final class MemoryRepository {
     }
 
     private func attachmentDirectory(for itemID: UUID) throws -> URL {
-        let directory = try storeDirectory()
-            .appendingPathComponent(AppConstants.attachmentDirectoryName, isDirectory: true)
-            .appendingPathComponent(itemID.uuidString, isDirectory: true)
-        try ensureDirectory(directory)
-        return directory
+        try MemClipStoragePaths.attachmentDirectory(for: itemID, fileManager: fileManager)
     }
 
     private func ensureDirectory(_ url: URL) throws {
@@ -187,7 +426,8 @@ final class MemoryRepository {
     }
 
     private func sharedContainerURL() -> URL? {
-        fileManager.containerURL(forSecurityApplicationGroupIdentifier: AppConstants.appGroupIdentifier)
+        guard AppConstants.isAppGroupSharingEnabled else { return nil }
+        return fileManager.containerURL(forSecurityApplicationGroupIdentifier: AppConstants.appGroupIdentifier)
     }
 
     private func fallbackContainerURL() throws -> URL {
@@ -230,4 +470,40 @@ final class MemoryRepository {
         default: return .file
         }
     }
+
+    private func normalizedTagItems(_ items: [MemoryItem]) -> [MemoryItem] {
+        items.map { item in
+            var normalized = item
+            normalized.insight.tags = MemoryTagTaxonomy.normalizedTags(from: item.insight.tags)
+            return normalized
+        }
+    }
+
+    private static func databaseStoreDirectory(fileManager: FileManager) -> URL {
+        if let directory = try? MemClipStoragePaths.storeDirectory(fileManager: fileManager) {
+            return directory
+        }
+
+        let base = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fileManager.temporaryDirectory
+        return base.appendingPathComponent(AppConstants.storeDirectoryName, isDirectory: true)
+    }
+}
+
+private struct MemClipArchivePayload: Codable {
+    var version: Int
+    var exportedAt: Date
+    var items: [MemoryItem]
+    var attachments: [MemClipArchiveAttachmentPayload]
+}
+
+private struct MemClipArchiveAttachmentPayload: Codable {
+    var itemID: UUID
+    var attachmentID: UUID
+    var kind: AttachmentKind
+    var filename: String
+    var originalURL: URL?
+    var uniformTypeIdentifier: String?
+    var extractedText: String?
+    var dataBase64: String?
 }

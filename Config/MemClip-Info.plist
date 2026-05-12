@@ -74,6 +74,10 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<false/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>用于录制语音问题。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>用于将语音问题转成文字。</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchScreen</key>

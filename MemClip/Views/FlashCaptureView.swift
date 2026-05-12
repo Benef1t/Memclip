@@ -4,6 +4,7 @@ struct FlashCaptureView: View {
     @ObservedObject var store: MemoryStore
     @State private var text = ""
     @State private var urlString = ""
+    @State private var selectedVideoSummaryMode: VideoSummaryMode = .brief
 
     @ViewBuilder
     var body: some View {
@@ -64,13 +65,29 @@ struct FlashCaptureView: View {
                 }
 
             HStack(spacing: 8) {
-                TextField("可选链接", text: $urlString)
+                TextField("可选链接，支持有字幕视频", text: $urlString)
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
                     .autocorrectionDisabled()
                     .textFieldStyle(.roundedBorder)
 
                 saveButton
+            }
+
+            if let platformLabel = detectedVideoPlatformLabel {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("\(platformLabel) 字幕视频", systemImage: "captions.bubble")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.secondary)
+
+                    Picker("视频总结模式", selection: $selectedVideoSummaryMode) {
+                        ForEach(VideoSummaryMode.allCases) { mode in
+                            Label(mode.label, systemImage: mode.systemImage)
+                                .tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
             }
         }
     }
@@ -79,9 +96,14 @@ struct FlashCaptureView: View {
     private var saveButton: some View {
         let button = Button {
             Task {
-                await store.captureFlash(text: text, urlString: urlString)
+                await store.captureFlash(
+                    text: text,
+                    urlString: urlString,
+                    videoSummaryMode: detectedVideoPlatformLabel == nil ? nil : selectedVideoSummaryMode
+                )
                 text = ""
                 urlString = ""
+                selectedVideoSummaryMode = .brief
             }
         } label: {
             Label("保存", systemImage: "tray.and.arrow.down.fill")
@@ -98,5 +120,16 @@ struct FlashCaptureView: View {
     private var canSave: Bool {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
         !urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var detectedVideoPlatformLabel: String? {
+        guard let url = normalizedURL(from: urlString) else { return nil }
+        return VideoTranscriptService.platformLabel(for: url)
+    }
+
+    private func normalizedURL(from value: String) -> URL? {
+        let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        return URL(string: clean).flatMap { $0.scheme == nil ? URL(string: "https://\(clean)") : $0 }
     }
 }

@@ -1,14 +1,21 @@
 import Foundation
 
 extension MemoryItem {
+    var displayableImageAttachments: [CaptureAttachment] {
+        attachments.filter { $0.isDisplayableImage && $0.displayImageURL != nil }
+    }
+
     var primaryImageURL: URL? {
-        attachments.first(where: \.isDisplayableImage)?.localURL ??
-        attachments.first(where: \.isDisplayableImage)?.originalURL
+        displayableImageAttachments.first?.displayImageURL
     }
 }
 
-private extension CaptureAttachment {
+extension CaptureAttachment {
     var isDisplayableImage: Bool {
         kind == .image || kind == .screenshot || kind == .remoteImage
+    }
+
+    var displayImageURL: URL? {
+        localURL ?? originalURL
     }
 }

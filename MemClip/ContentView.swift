@@ -17,9 +17,14 @@ struct ContentView: View {
     @ObservedObject private var intentRouter = MemClipIntentRouter.shared
     @State private var selectedItemID: MemoryItem.ID?
     @State private var showingFileImporter = false
+    @State private var showingMemoryArchiveImporter = false
+    @State private var showingMemoryArchiveExporter = false
     @State private var showingPhotoImporter = false
     @State private var showingAISettings = false
-    @State private var showingTagCollectionSearch = false
+    @State private var showingTagSearch = false
+    @State private var memoryArchiveDocument = MemClipArchiveDocument()
+    @State private var memoryArchiveFilename = "MemClip-Memories"
+    @State private var memoryArchiveMessage: String?
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var didLoadStore = false
 
@@ -38,6 +43,28 @@ struct ContentView: View {
         ) { result in
             if case let .success(urls) = result {
                 importFiles(urls)
+            }
+        }
+        .fileImporter(
+            isPresented: $showingMemoryArchiveImporter,
+            allowedContentTypes: [.json, .data],
+            allowsMultipleSelection: false
+        ) { result in
+            if case let .success(urls) = result {
+                importMemoryArchive(from: urls)
+            }
+        }
+        .fileExporter(
+            isPresented: $showingMemoryArchiveExporter,
+            document: memoryArchiveDocument,
+            contentType: .json,
+            defaultFilename: memoryArchiveFilename
+        ) { result in
+            switch result {
+            case .success:
+                memoryArchiveMessage = String(localized: "已导出当前全部记忆。")
+            case .failure(let error):
+                memoryArchiveMessage = String(format: String(localized: "导出失败：%@"), error.localizedDescription)
             }
         }
         .photosPicker(
@@ -73,7 +100,18 @@ struct ContentView: View {
             consumePendingIntentURLImport()
         }
         .sheet(isPresented: $showingAISettings) {
-            AISettingsView(settingsStore: settingsStore)
+            AISettingsView(settingsStore: settingsStore, memoryStore: store)
+        }
+        .alert(
+            "记忆归档",
+            isPresented: Binding(
+                get: { memoryArchiveMessage != nil },
+                set: { if !$0 { memoryArchiveMessage = nil } }
+            )
+        ) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(memoryArchiveMessage ?? "")
         }
         .preferredColorScheme(.dark)
     }
@@ -89,7 +127,7 @@ struct ContentView: View {
                 MemoryDetailContainerView(
                     store: store,
                     itemID: selectedItemID,
-                    onConfirmPendingImport: store.confirmPendingImport,
+                    onConfirmPendingImport: { store.confirmPendingImport($0) },
                     onCancelPendingImport: cancelPendingImport
                 )
             } else {
@@ -105,7 +143,7 @@ struct ContentView: View {
                     MemoryDetailContainerView(
                         store: store,
                         itemID: itemID,
-                        onConfirmPendingImport: store.confirmPendingImport,
+                        onConfirmPendingImport: { store.confirmPendingImport($0) },
                         onCancelPendingImport: cancelPendingImport
                     )
                 }
@@ -119,13 +157,17 @@ struct ContentView: View {
             VStack(spacing: 12) {
                 homeHeader
 
-                if showingTagCollectionSearch {
-                    tagCollectionSearchPanel
+                if showingTagSearch {
+                    tagSearchPanel
                         .padding(.horizontal)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
-                MemoryListView(store: store, selectedItemID: $selectedItemID)
+                MemoryListView(
+                    items: store.filteredItems,
+                    selectedItemID: $selectedItemID,
+                    onDelete: { store.delete($0) }
+                )
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -146,18 +188,32 @@ struct ContentView: View {
                 } label: {
                     Image(systemName: settingsStore.configuration.provider.systemImage)
                 }
-                .help("AI 设置")
+                .help("设置")
 
                 Button {
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
-                        showingTagCollectionSearch.toggle()
+                        showingTagSearch.toggle()
                     }
                 } label: {
                     Image(systemName: "magnifyingglass")
                 }
-                .help("搜索标签或合集")
+                .help("搜索标签或内容")
 
                 Menu {
+                    Button {
+                        prepareMemoryArchiveExport()
+                    } label: {
+                        Label("导出全部记忆", systemImage: "square.and.arrow.up")
+                    }
+
+                    Button {
+                        showingMemoryArchiveImporter = true
+                    } label: {
+                        Label("导入记忆归档", systemImage: "square.and.arrow.down")
+                    }
+
+                    Divider()
+
                     Button {
                         showingPhotoImporter = true
                     } label: {
@@ -179,7 +235,7 @@ struct ContentView: View {
 
     private var homeHeader: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(store.selectedCollectionName ?? String(localized: "MemClip"))
+            Text(String(localized: "MemClip"))
                 .font(.system(size: 40, weight: .bold, design: .default))
                 .foregroundStyle(.white)
                 .lineLimit(1)
@@ -197,26 +253,26 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private var tagCollectionSearchPanel: some View {
+    private var tagSearchPanel: some View {
         if #available(iOS 26.0, *) {
-            liquidGlassTagCollectionSearchPanel
+            liquidGlassTagSearchPanel
         } else {
-            legacyTagCollectionSearchPanel
+            legacyTagSearchPanel
         }
     }
 
     @available(iOS 26.0, *)
-    private var liquidGlassTagCollectionSearchPanel: some View {
+    private var liquidGlassTagSearchPanel: some View {
         GlassEffectContainer(spacing: 12) {
-            tagCollectionSearchPanelContent(searchField: liquidGlassSearchField)
+            tagSearchPanelContent(searchField: liquidGlassSearchField)
         }
     }
 
-    private var legacyTagCollectionSearchPanel: some View {
-        tagCollectionSearchPanelContent(searchField: legacySearchField)
+    private var legacyTagSearchPanel: some View {
+        tagSearchPanelContent(searchField: legacySearchField)
     }
 
-    private func tagCollectionSearchPanelContent(searchField: some View) -> some View {
+    private func tagSearchPanelContent(searchField: some View) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             searchField
 
@@ -224,7 +280,7 @@ struct ContentView: View {
             if query.isEmpty {
                 searchSuggestions
             } else {
-                Text("正在按标签或合集筛选")
+                Text("正在按标签或内容筛选")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -236,7 +292,7 @@ struct ContentView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(.secondary)
 
-            TextField("搜索标签或合集", text: $store.searchText)
+            TextField("搜索标签或内容", text: $store.searchText)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.search)
@@ -281,12 +337,12 @@ struct ContentView: View {
     @available(iOS 26.0, *)
     private var liquidGlassSearchSuggestions: some View {
         FlowLayout(spacing: 8) {
-            ForEach(store.collections.prefix(8)) { collection in
-                let isSelected = isSelected(collection)
+            ForEach(store.availableTags.prefix(8), id: \.self) { tag in
+                let isSelected = isSelected(tag)
                 Button {
-                    store.selectCollection(collection)
+                    store.searchText = isSelected ? "" : tag
                 } label: {
-                    searchSuggestionLabel(for: collection, isSelected: isSelected)
+                    searchSuggestionLabel(for: tag, isSelected: isSelected)
                         .glassEffect(
                             .regular.tint(searchSuggestionTint(isSelected: isSelected)).interactive(true),
                             in: Capsule()
@@ -304,12 +360,12 @@ struct ContentView: View {
 
     private var legacySearchSuggestions: some View {
         FlowLayout(spacing: 8) {
-            ForEach(store.collections.prefix(8)) { collection in
-                let isSelected = isSelected(collection)
+            ForEach(store.availableTags.prefix(8), id: \.self) { tag in
+                let isSelected = isSelected(tag)
                 Button {
-                    store.selectCollection(collection)
+                    store.searchText = isSelected ? "" : tag
                 } label: {
-                    searchSuggestionLabel(for: collection, isSelected: isSelected)
+                    searchSuggestionLabel(for: tag, isSelected: isSelected)
                         .background(searchSuggestionFill(isSelected: isSelected), in: Capsule())
                         .overlay {
                             Capsule()
@@ -322,10 +378,10 @@ struct ContentView: View {
         }
     }
 
-    private func searchSuggestionLabel(for collection: MemoryCollection, isSelected: Bool) -> some View {
+    private func searchSuggestionLabel(for tag: String, isSelected: Bool) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: icon(for: collection))
-            Text(collection.name)
+            Image(systemName: "tag")
+            Text(tag)
         }
             .font(.caption.weight(.semibold))
             .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.82))
@@ -333,8 +389,8 @@ struct ContentView: View {
             .padding(.vertical, 7)
     }
 
-    private func isSelected(_ collection: MemoryCollection) -> Bool {
-        store.selectedCollectionName == collection.name
+    private func isSelected(_ tag: String) -> Bool {
+        store.searchText.trimmingCharacters(in: .whitespacesAndNewlines) == tag
     }
 
     private func searchSuggestionTint(isSelected: Bool) -> Color {
@@ -375,36 +431,9 @@ struct ContentView: View {
                 }
             }
 
-            Section("智能合集") {
-                ForEach(store.collections) { collection in
-                    Button {
-                        store.selectCollection(collection)
-                        selectedItemID = nil
-                    } label: {
-                        HStack {
-                            Label(collection.name, systemImage: icon(for: collection))
-                            Spacer()
-                            Text("\(collection.itemCount)")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
         }
         .scrollContentBackground(.hidden)
         .background(MemoryTheme.background)
-    }
-
-    private func icon(for collection: MemoryCollection) -> String {
-        if collection.name.contains("微博") { return "text.bubble" }
-        if collection.name.contains("截图") { return "camera.viewfinder" }
-        if collection.name.contains("旅行") { return "map" }
-        if collection.name.contains("美食") { return "fork.knife" }
-        if collection.name.contains("学习") { return "book" }
-        if collection.name.contains("工作") { return "briefcase" }
-        if collection.name.contains("消费") { return "creditcard" }
-        if collection.name.contains("链接") { return "link" }
-        return "folder"
     }
 
     private func refreshPendingShares(selecting targetID: MemoryItem.ID? = nil) {
@@ -484,8 +513,50 @@ struct ContentView: View {
         }
     }
 
+    private func prepareMemoryArchiveExport() {
+        do {
+            memoryArchiveDocument = try store.exportArchiveDocument()
+            memoryArchiveFilename = "MemClip-Memories-\(Self.archiveDateFormatter.string(from: Date()))"
+            showingMemoryArchiveExporter = true
+        } catch {
+            memoryArchiveMessage = String(format: String(localized: "导出失败：%@"), error.localizedDescription)
+        }
+    }
+
+    private func importMemoryArchive(from urls: [URL]) {
+        guard let url = urls.first else { return }
+        Task {
+            do {
+                let data = try await Self.readSecurityScopedData(from: url)
+                let result = try store.importArchiveData(data)
+                if let firstID = result.importedIDs.first {
+                    selectedItemID = firstID
+                }
+                memoryArchiveMessage = String(
+                    format: String(localized: "归档中共有 %d 条记忆，已新增或更新 %d 条。"),
+                    result.itemCount,
+                    result.importedIDs.count
+                )
+            } catch {
+                memoryArchiveMessage = String(format: String(localized: "导入失败：%@"), error.localizedDescription)
+            }
+        }
+    }
+
+    private static func readSecurityScopedData(from url: URL) async throws -> Data {
+        try await Task.detached(priority: .userInitiated) {
+            let didAccess = url.startAccessingSecurityScopedResource()
+            defer {
+                if didAccess {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+            return try Data(contentsOf: url)
+        }.value
+    }
+
     private func showAllMemories() {
-        store.clearCollectionFilter()
+        store.clearFilters()
         selectedItemID = nil
     }
 
@@ -514,6 +585,12 @@ struct ContentView: View {
 
         return payloads
     }
+
+    private static let archiveDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd-HHmmss"
+        return formatter
+    }()
 }
 
 private struct MemoryDetailContainerView: View {
@@ -526,7 +603,13 @@ private struct MemoryDetailContainerView: View {
         MemoryDetailView(
             item: store.item(withID: itemID),
             onConfirmPendingImport: onConfirmPendingImport,
-            onCancelPendingImport: onCancelPendingImport
+            onCancelPendingImport: onCancelPendingImport,
+            onSubmitFollowUp: { itemID, request in
+                try await store.submitFollowUp(for: itemID, request: request)
+            },
+            onRemoveFollowUp: { itemID, followUpID in
+                store.removeFollowUp(followUpID, from: itemID)
+            }
         )
     }
 }
@@ -604,9 +687,6 @@ private struct MemoryQuestionBar: View {
     }
 
     private var questionPlaceholder: String {
-        if let collection = store.selectedCollectionName {
-            return String(format: String(localized: "向“%@”合集提问"), collection)
-        }
         return String(localized: "问问 MemClip")
     }
 

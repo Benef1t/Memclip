@@ -8,9 +8,7 @@ struct AIEnrichmentPayload: Codable {
     var title: String?
     var summary: String?
     var structuredMarkdown: String?
-    var keyPoints: [String]?
     var tags: [String]?
-    var collections: [String]?
     var entities: [String]?
     var limitations: [String]?
     var apiFailureMessage: String? = nil
@@ -74,10 +72,8 @@ struct AIEnrichmentService {
         updated.insight = AIInsight(
             summary: payload.summary?.trimmedNonEmpty ?? "",
             structuredMarkdown: payload.structuredMarkdown?.trimmedNonEmpty,
-            keyPoints: cleaned(payload.keyPoints),
             entities: cleaned(payload.entities),
-            tags: cleaned(payload.tags),
-            suggestedCollections: cleaned(payload.collections),
+            tags: MemoryTagTaxonomy.normalizedTags(from: payload.tags),
             limitations: cleaned(payload.limitations)
         )
         updated.status = updated.insight.limitations.isEmpty ? .ready : .needsReview
@@ -123,10 +119,8 @@ struct AIEnrichmentService {
         updated.insight = AIInsight(
             summary: message,
             structuredMarkdown: nil,
-            keyPoints: [],
             entities: [],
             tags: [],
-            suggestedCollections: [],
             limitations: [message]
         )
         updated.status = .failed
@@ -185,6 +179,7 @@ struct OpenAIVisionAPIClient {
 struct AppleIntelligenceTextClient {
     func enrich(_ item: MemoryItem) async -> AIEnrichmentPayload? {
         #if canImport(FoundationModels)
+        guard #available(iOS 26.0, *) else { return nil }
         let model = SystemLanguageModel.default
         guard model.isAvailable else { return nil }
 
@@ -204,8 +199,10 @@ struct AppleIntelligenceTextClient {
         """
         你是一个类似“小布记忆”的文本整理助手。你只能根据 OCR 和提取文本工作。
         请生成中文结构化记忆，输出严格 JSON，不要 Markdown code fence。
-        字段：title, summary, structuredMarkdown, keyPoints, tags, collections, entities, limitations。
+        字段：title, summary, structuredMarkdown, tags, entities, limitations。
         如果需要视觉识别才能确定的信息，请写入 limitations。
+        如果文本来自同一次多图导入，请把它作为同一组关联图片整理成一条记忆。
+        \(MemoryTagTaxonomy.promptInstruction)
         """
     }
 
@@ -213,6 +210,7 @@ struct AppleIntelligenceTextClient {
         """
         来源：\(item.sourceAppName ?? item.sourceKind.label)
         URL：\(item.sourceURL?.absoluteString ?? "无")
+        \(item.imageGroupPromptLine)
         文本：
         \(item.normalizedText.isEmpty ? item.rawText : item.normalizedText)
         """
@@ -227,9 +225,7 @@ struct AppleIntelligenceTextClient {
                 title: nil,
                 summary: text,
                 structuredMarkdown: text,
-                keyPoints: nil,
                 tags: nil,
-                collections: nil,
                 entities: nil,
                 limitations: ["Apple Intelligence 当前只处理 OCR/文本，无法直接理解截图图片内容。"]
             )
@@ -293,14 +289,15 @@ struct GeminiVisionAPIClient {
             ["text": promptText(for: item)]
         ]
 
-        if configuration.sendImages,
-           let imagePayload = firstImageInlineData(from: item) {
-            parts.append([
-                "inlineData": [
-                    "mimeType": imagePayload.mimeType,
-                    "data": imagePayload.base64
-                ]
-            ])
+        if configuration.sendImages {
+            for imagePayload in imageInlineDataPayloads(from: item) {
+                parts.append([
+                    "inlineData": [
+                        "mimeType": imagePayload.mimeType,
+                        "data": imagePayload.base64
+                    ]
+                ])
+            }
         }
 
         return [
@@ -327,6 +324,7 @@ struct GeminiVisionAPIClient {
 
         你的任务：
         读取用户提供的截图、OCR 文本和来源信息，把它整理成一张可收藏、可搜索、可导航的中文记忆卡片信息。
+        如果用户一次导入多张图片，这些图片默认属于同一组关联内容，必须整体理解后合并成一条记忆，不要拆开总结。
 
         请重点识别：
         1. 这是什么类型的内容：微博、小红书、聊天、网页、订单、笔记、地点、美食、商品等。
@@ -360,7 +358,8 @@ struct GeminiVisionAPIClient {
         - 发布时间、截图时间、状态栏时间通常不要写入 entities；只有预订、订单、行程、活动、待办截止日期等可行动日期才进入 entities。社交媒体发布时间可以自然写在 structuredMarkdown 中。
         - 必须输出非空 title、summary、structuredMarkdown。
         - 不要输出“还没有足够文本生成摘要”等兜底文案；信息少时也要整理可确定事实，把不确定部分写入 limitations。
-        - keyPoints、tags、collections、entities 应尽量根据截图和 OCR 填充，除非截图确实没有可识别内容。
+        - tags、entities 应尽量根据截图和 OCR 填充，除非截图确实没有可识别内容。
+        - \(MemoryTagTaxonomy.promptInstruction.replacingOccurrences(of: "\n", with: "\n        - "))
         - summary 要像人写的一句话，不要以“用户在……”开头；社交媒体内容优先用“这是一篇/这条微博/博主分享……”。
 
         JSON 字段必须使用：
@@ -368,9 +367,7 @@ struct GeminiVisionAPIClient {
           "title": "12-28字中文标题",
           "summary": "自然中文一句话总结",
           "structuredMarkdown": "自然中文记忆卡片正文，使用短小标题和 • 项目符号，不使用 Markdown 语法",
-          "keyPoints": ["重点1", "重点2"],
-          "tags": ["标签"],
-          "collections": ["智能合集名"],
+          "tags": ["购物"],
           "entities": ["酒店/餐厅/地点/品牌/菜品/平台/话题"],
           "limitations": ["无法确定的信息"]
         }
@@ -383,6 +380,7 @@ struct GeminiVisionAPIClient {
 
         来源：\(item.sourceAppName ?? item.sourceKind.label)
         URL：\(item.sourceURL?.absoluteString ?? "无")
+        \(item.imageGroupPromptLine)
         OCR/文本：
         \(item.normalizedText.isEmpty ? item.rawText : item.normalizedText)
 
@@ -391,16 +389,17 @@ struct GeminiVisionAPIClient {
         """
     }
 
-    private func firstImageInlineData(from item: MemoryItem) -> (mimeType: String, base64: String)? {
-        guard
-            let attachment = item.attachments.first(where: { $0.kind == .image || $0.kind == .screenshot }),
-            let url = attachment.localURL,
-            let data = try? Data(contentsOf: url)
-        else {
-            return nil
-        }
+    private func imageInlineDataPayloads(from item: MemoryItem) -> [(mimeType: String, base64: String)] {
+        item.visionImageAttachments.compactMap { attachment in
+            guard
+                let url = attachment.localURL,
+                let data = try? Data(contentsOf: url)
+            else {
+                return nil
+            }
 
-        return (mimeType(for: attachment, url: url), data.base64EncodedString())
+            return (mimeType(for: attachment, url: url), data.base64EncodedString())
+        }
     }
 
     private func mimeType(for attachment: CaptureAttachment, url: URL) -> String {
@@ -457,9 +456,7 @@ struct GeminiVisionAPIClient {
             title: nil,
             summary: nil,
             structuredMarkdown: nil,
-            keyPoints: nil,
             tags: nil,
-            collections: nil,
             entities: nil,
             limitations: [message],
             apiFailureMessage: message
@@ -559,12 +556,14 @@ struct CustomVisionAPIClient {
             ]
         ]
 
-        if configuration.sendImages, let imageDataURL = firstImageDataURL(from: item) {
-            content.append([
-                "type": "input_image",
-                "image_url": imageDataURL,
-                "detail": "high"
-            ])
+        if configuration.sendImages {
+            for imageDataURL in imageDataURLs(from: item) {
+                content.append([
+                    "type": "input_image",
+                    "image_url": imageDataURL,
+                    "detail": "high"
+                ])
+            }
         }
 
         var body: [String: Any] = [
@@ -611,9 +610,7 @@ struct CustomVisionAPIClient {
                 "title",
                 "summary",
                 "structuredMarkdown",
-                "keyPoints",
                 "tags",
-                "collections",
                 "entities",
                 "limitations"
             ],
@@ -630,20 +627,13 @@ struct CustomVisionAPIClient {
                     "type": "string",
                     "description": "非空。自然中文记忆卡片正文，不要重复 summary，不要写“帮你总结”。第一行直接进入内容主题；社交媒体截图优先以“这条微博分享了什么”“这篇小红书笔记讲了什么”这类自然小标题开头。再用短小标题和 • 项目符号展开主体、体验、图片信息、互动数据、地址导航线索等可确定信息。不要使用 #、###、**、表格，也不要写成“用户：/时间：/地点：”字段清单。"
                 ],
-                "keyPoints": [
-                    "type": "array",
-                    "description": "从截图/OCR提取的重点信息。除非截图确实没有可识别内容，否则不要为空。",
-                    "items": ["type": "string"]
-                ],
                 "tags": [
                     "type": "array",
-                    "description": "用户未来搜索可能使用的中文标签。",
-                    "items": ["type": "string"]
-                ],
-                "collections": [
-                    "type": "array",
-                    "description": "适合自动归档的中文合集名。",
-                    "items": ["type": "string"]
+                    "description": "用户未来搜索可能使用的中文标签。只能从固定词表选择，最多 5 个。",
+                    "items": [
+                        "type": "string",
+                        "enum": MemoryTagTaxonomy.canonicalTags
+                    ]
                 ],
                 "entities": [
                     "type": "array",
@@ -673,6 +663,7 @@ struct CustomVisionAPIClient {
 
         你的任务：
         读取用户提供的截图、OCR 文本和来源信息，把它整理成一张可收藏、可搜索、可导航的中文记忆卡片信息。
+        如果用户一次导入多张图片，这些图片默认属于同一组关联内容，必须整体理解后合并成一条记忆，不要拆开总结。
 
         请重点识别：
         1. 这是什么类型的内容：微博、小红书、聊天、网页、订单、笔记、地点、美食、商品等。
@@ -706,7 +697,8 @@ struct CustomVisionAPIClient {
         - 发布时间、截图时间、状态栏时间通常不要写入 entities；只有预订、订单、行程、活动、待办截止日期等可行动日期才进入 entities。社交媒体发布时间可以自然写在 structuredMarkdown 中。
         - 必须输出非空 title、summary、structuredMarkdown。
         - 不要输出“还没有足够文本生成摘要”等兜底文案；信息少时也要整理可确定事实，把不确定部分写入 limitations。
-        - keyPoints、tags、collections、entities 应尽量根据截图和 OCR 填充，除非截图确实没有可识别内容。
+        - tags、entities 应尽量根据截图和 OCR 填充，除非截图确实没有可识别内容。
+        - \(MemoryTagTaxonomy.promptInstruction.replacingOccurrences(of: "\n", with: "\n        - "))
         - summary 要像人写的一句话，不要以“用户在……”开头；社交媒体内容优先用“这是一篇/这条微博/博主分享……”。
 
         JSON 字段必须使用：
@@ -714,9 +706,7 @@ struct CustomVisionAPIClient {
           "title": "12-28字中文标题",
           "summary": "自然中文一句话总结",
           "structuredMarkdown": "自然中文记忆卡片正文，使用短小标题和 • 项目符号，不使用 Markdown 语法",
-          "keyPoints": ["重点1", "重点2"],
-          "tags": ["标签"],
-          "collections": ["智能合集名"],
+          "tags": ["购物"],
           "entities": ["酒店/餐厅/地点/品牌/菜品/平台/话题"],
           "limitations": ["无法确定的信息"]
         }
@@ -729,6 +719,7 @@ struct CustomVisionAPIClient {
 
         来源：\(item.sourceAppName ?? item.sourceKind.label)
         URL：\(item.sourceURL?.absoluteString ?? "无")
+        \(item.imageGroupPromptLine)
         OCR/文本：
         \(item.normalizedText.isEmpty ? item.rawText : item.normalizedText)
 
@@ -737,17 +728,18 @@ struct CustomVisionAPIClient {
         """
     }
 
-    private func firstImageDataURL(from item: MemoryItem) -> String? {
-        guard
-            let attachment = item.attachments.first(where: { $0.kind == .image || $0.kind == .screenshot }),
-            let url = attachment.localURL,
-            let data = try? Data(contentsOf: url)
-        else {
-            return nil
-        }
+    private func imageDataURLs(from item: MemoryItem) -> [String] {
+        item.visionImageAttachments.compactMap { attachment in
+            guard
+                let url = attachment.localURL,
+                let data = try? Data(contentsOf: url)
+            else {
+                return nil
+            }
 
-        let mimeType = mimeType(for: attachment, url: url)
-        return "data:\(mimeType);base64,\(data.base64EncodedString())"
+            let mimeType = mimeType(for: attachment, url: url)
+            return "data:\(mimeType);base64,\(data.base64EncodedString())"
+        }
     }
 
     private func mimeType(for attachment: CaptureAttachment, url: URL) -> String {
@@ -799,9 +791,7 @@ struct CustomVisionAPIClient {
             "title",
             "summary",
             "structuredMarkdown",
-            "keyPoints",
             "tags",
-            "collections",
             "entities",
             "limitations",
             "apiFailureMessage"
@@ -909,9 +899,7 @@ struct CustomVisionAPIClient {
             title: nil,
             summary: nil,
             structuredMarkdown: nil,
-            keyPoints: nil,
             tags: nil,
-            collections: nil,
             entities: nil,
             limitations: [message],
             apiFailureMessage: message
@@ -942,6 +930,22 @@ struct CustomVisionAPIClient {
             return urlError.localizedDescription
         }
         return error.localizedDescription
+    }
+}
+
+private extension MemoryItem {
+    var imageGroupPromptLine: String {
+        let count = displayableImageAttachments.count
+        guard sourceURL == nil, count > 1 else { return "" }
+        return "图片组：这 \(count) 张图片来自同一次导入，默认互相关联。请按附件顺序整体理解并合并总结，不要拆成多条记忆。"
+    }
+
+    var visionImageAttachments: [CaptureAttachment] {
+        let localImages = displayableImageAttachments.filter { $0.localURL != nil }
+        guard sourceURL == nil, localImages.count > 1 else {
+            return Array(localImages.prefix(1))
+        }
+        return localImages
     }
 }
 

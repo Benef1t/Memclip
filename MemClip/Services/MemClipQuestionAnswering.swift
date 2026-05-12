@@ -1,12 +1,8 @@
 import Foundation
 
 struct MemoryQuestionAnswering {
-    func answer(question: String, in collection: String?, items: [MemoryItem]) -> QAResponse {
-        let scopedItems = collection.map { name in
-            items.filter { $0.insight.suggestedCollections.contains(name) }
-        } ?? items
-
-        let ranked = rank(items: scopedItems, question: question)
+    func answer(question: String, items: [MemoryItem]) -> QAResponse {
+        let ranked = rank(items: items, question: question)
         let citations = Array(ranked.prefix(4))
 
         let answer: String
@@ -14,7 +10,7 @@ struct MemoryQuestionAnswering {
             answer = String(localized: "我还没有在这个范围里找到足够相关的记忆。")
         } else {
             let points = citations.flatMap { item in
-                item.insight.keyPoints.isEmpty ? [item.insight.summary] : Array(item.insight.keyPoints.prefix(2))
+                [item.insight.summary]
             }
             .filter { !$0.isEmpty }
 

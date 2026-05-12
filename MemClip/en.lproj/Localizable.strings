@@ -26,17 +26,15 @@
 "ChatGPT 登录" = "ChatGPT Login";
 "自定义" = "Custom";
 
-"搜索标签或合集" = "Search tags or collections";
-"正在按标签或合集筛选" = "Filtering by tag or collection";
+"搜索标签或内容" = "Search tags or content";
+"正在按标签或内容筛选" = "Filtering by tag or content";
 "入口" = "Shortcuts";
 "全部记忆" = "All Memories";
 "从 Photos 导入" = "Import from Photos";
 "从 Files 导入" = "Import from Files";
 "导入截图或文件" = "Import screenshots or files";
 "导入截图/文件" = "Import Screenshot/File";
-"智能合集" = "Smart Collections";
 "发送问题" = "Send question";
-"向“%@”合集提问" = "Ask \"%@\"";
 
 "删除" = "Delete";
 "还没有内容" = "No Items Yet";
@@ -45,19 +43,17 @@
 "保存" = "Save";
 
 "选择一条记忆" = "Select a Memory";
-"摘要、标签和合集会显示在这里。" = "Summaries, tags, and collections will appear here.";
+"摘要和标签会显示在这里。" = "Summaries and tags will appear here.";
 "开始识别" = "Start Recognition";
 "取消导入" = "Cancel Import";
-"模型解析中" = "Analyzing";
+"思考中" = "Thinking";
 "查看原图" = "View original image";
 "分享" = "Share";
 "全屏图片" = "Full-screen image";
 "向上或向下滑动返回记忆详情" = "Swipe up or down to return to memory details";
 "标签" = "Tags";
-"合集" = "Collections";
 "实体" = "Entities";
 "AI 提炼" = "AI Summary";
-"重点" = "Key Points";
 "暂无" = "None";
 "正在读取图片内容并等待 AI 返回结果。" = "Reading the image and waiting for the AI response.";
 "正在读取文件内容并等待 AI 返回结果。" = "Reading the file and waiting for the AI response.";

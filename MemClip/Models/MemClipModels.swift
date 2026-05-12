@@ -2,10 +2,116 @@ import Foundation
 
 enum AppConstants {
     static let appGroupIdentifier = "group.benef1t.MemClip"
+    static let isAppGroupSharingEnabled = false
+    static let isICloudDriveSyncEnabled = false
+    static let iCloudContainerIdentifier = "iCloud.benef1t.MemClip"
+    static let iCloudDocumentsDirectoryName = "Documents"
     static let storeDirectoryName = "MemClipStore"
-    static let memoryStoreFileName = "memories.json"
+    static let iCloudSnapshotFileName = "memclip-icloud-snapshot.json"
     static let pendingShareDirectoryName = "PendingShares"
     static let attachmentDirectoryName = "Attachments"
+}
+
+enum MemClipStoragePaths {
+    static func storeDirectory(fileManager: FileManager = .default) throws -> URL {
+        let base: URL
+        if AppConstants.isAppGroupSharingEnabled,
+           let sharedURL = fileManager.containerURL(forSecurityApplicationGroupIdentifier: AppConstants.appGroupIdentifier) {
+            base = sharedURL
+        } else {
+            base = try fileManager.url(
+                for: .applicationSupportDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: true
+            )
+        }
+
+        let directory = base.appendingPathComponent(AppConstants.storeDirectoryName, isDirectory: true)
+        try ensureDirectory(directory, fileManager: fileManager)
+        return directory
+    }
+
+    static func attachmentDirectory(for itemID: UUID, fileManager: FileManager = .default) throws -> URL {
+        let directory = try storeDirectory(fileManager: fileManager)
+            .appendingPathComponent(AppConstants.attachmentDirectoryName, isDirectory: true)
+            .appendingPathComponent(itemID.uuidString, isDirectory: true)
+        try ensureDirectory(directory, fileManager: fileManager)
+        return directory
+    }
+
+    static func attachmentRelativePath(itemID: UUID, filename: String) -> String {
+        [
+            AppConstants.attachmentDirectoryName,
+            itemID.uuidString,
+            filename
+        ].joined(separator: "/")
+    }
+
+    static func localURL(forStoredPath localPath: String, fileManager: FileManager = .default) -> URL? {
+        if localPath.hasPrefix("/") {
+            return URL(fileURLWithPath: localPath)
+        }
+
+        return try? storeDirectory(fileManager: fileManager).appendingPathComponent(localPath)
+    }
+
+    private static func ensureDirectory(_ url: URL, fileManager: FileManager) throws {
+        if !fileManager.fileExists(atPath: url.path) {
+            try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+    }
+}
+
+enum ICloudSyncStatus: Equatable {
+    case idle
+    case syncing
+    case synced(Date)
+    case unavailable(String)
+    case failed(String)
+
+    var title: String {
+        switch self {
+        case .idle:
+            String(localized: "iCloud Drive 等待同步")
+        case .syncing:
+            String(localized: "正在同步 iCloud Drive")
+        case .synced:
+            String(localized: "已同步到 iCloud Drive")
+        case .unavailable:
+            String(localized: "iCloud Drive 不可用")
+        case .failed:
+            String(localized: "iCloud Drive 同步失败")
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .idle:
+            String(localized: "识别后的记忆会在 iCloud 可用时自动同步。")
+        case .syncing:
+            String(localized: "正在同步已识别记忆和本地附件。")
+        case let .synced(date):
+            String(format: String(localized: "最近同步：%@"), date.formatted(date: .omitted, time: .shortened))
+        case let .unavailable(message), let .failed(message):
+            message
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .idle:
+            "icloud"
+        case .syncing:
+            "icloud.and.arrow.up"
+        case .synced:
+            "checkmark.icloud.fill"
+        case .unavailable:
+            "icloud.slash"
+        case .failed:
+            "exclamationmark.icloud"
+        }
+    }
 }
 
 enum MemorySourceKind: String, Codable, CaseIterable, Identifiable {
@@ -50,6 +156,7 @@ enum MemorySourceKind: String, Codable, CaseIterable, Identifiable {
 enum CaptureQuality: String, Codable {
     case originalAttachment
     case extractedWebContent
+    case videoTranscript
     case screenshotOCR
     case textOnly
     case limitedThumbnail
@@ -59,10 +166,32 @@ enum CaptureQuality: String, Codable {
         switch self {
         case .originalAttachment: String(localized: "原始附件")
         case .extractedWebContent: String(localized: "网页提取")
+        case .videoTranscript: String(localized: "视频字幕")
         case .screenshotOCR: String(localized: "截图 OCR")
         case .textOnly: String(localized: "文本")
         case .limitedThumbnail: String(localized: "缩略图受限")
         case .unknown: String(localized: "待判断")
+        }
+    }
+}
+
+enum VideoSummaryMode: String, Codable, CaseIterable, Identifiable {
+    case brief
+    case detailed
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .brief: String(localized: "简要总结")
+        case .detailed: String(localized: "详细总结")
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .brief: "text.badge.checkmark"
+        case .detailed: "list.bullet.rectangle"
         }
     }
 }
@@ -141,28 +270,82 @@ struct CaptureAttachment: Identifiable, Codable, Hashable {
 
     var localURL: URL? {
         guard let localPath else { return nil }
-        return URL(fileURLWithPath: localPath)
+        return MemClipStoragePaths.localURL(forStoredPath: localPath)
     }
 }
 
 struct AIInsight: Codable, Hashable {
     var summary: String
     var structuredMarkdown: String?
-    var keyPoints: [String]
     var entities: [String]
     var tags: [String]
-    var suggestedCollections: [String]
     var limitations: [String]
 
     static let empty = AIInsight(
         summary: "",
         structuredMarkdown: nil,
-        keyPoints: [],
         entities: [],
         tags: [],
-        suggestedCollections: [],
         limitations: []
     )
+}
+
+enum FollowUpInputMode: String, Codable, Hashable {
+    case text
+    case voice
+}
+
+enum FollowUpTranscriptSource: String, Codable, Hashable {
+    case manual
+    case appleSpeech
+    case openAITranscription
+}
+
+struct MemoryFollowUp: Identifiable, Codable, Hashable {
+    var id: UUID
+    var question: String
+    var answer: String
+    var createdAt: Date
+    var inputMode: FollowUpInputMode
+    var transcriptSource: FollowUpTranscriptSource
+    var transcriptConfidence: Double?
+
+    init(
+        id: UUID = UUID(),
+        question: String,
+        answer: String,
+        createdAt: Date = Date(),
+        inputMode: FollowUpInputMode,
+        transcriptSource: FollowUpTranscriptSource,
+        transcriptConfidence: Double? = nil
+    ) {
+        self.id = id
+        self.question = question
+        self.answer = answer
+        self.createdAt = createdAt
+        self.inputMode = inputMode
+        self.transcriptSource = transcriptSource
+        self.transcriptConfidence = transcriptConfidence
+    }
+}
+
+struct MemoryFollowUpRequest: Hashable {
+    var question: String
+    var inputMode: FollowUpInputMode
+    var transcriptSource: FollowUpTranscriptSource
+    var transcriptConfidence: Double?
+
+    init(
+        question: String,
+        inputMode: FollowUpInputMode = .text,
+        transcriptSource: FollowUpTranscriptSource = .manual,
+        transcriptConfidence: Double? = nil
+    ) {
+        self.question = question
+        self.inputMode = inputMode
+        self.transcriptSource = transcriptSource
+        self.transcriptConfidence = transcriptConfidence
+    }
 }
 
 struct MemoryItem: Identifiable, Codable, Hashable {
@@ -180,6 +363,8 @@ struct MemoryItem: Identifiable, Codable, Hashable {
     var insight: AIInsight
     var status: ProcessingStatus
     var userNotes: String
+    var videoSummaryMode: VideoSummaryMode?
+    var followUps: [MemoryFollowUp]
 
     init(
         id: UUID = UUID(),
@@ -195,7 +380,9 @@ struct MemoryItem: Identifiable, Codable, Hashable {
         attachments: [CaptureAttachment] = [],
         insight: AIInsight = .empty,
         status: ProcessingStatus = .pending,
-        userNotes: String = ""
+        userNotes: String = "",
+        videoSummaryMode: VideoSummaryMode? = nil,
+        followUps: [MemoryFollowUp] = []
     ) {
         self.id = id
         self.createdAt = createdAt
@@ -211,25 +398,60 @@ struct MemoryItem: Identifiable, Codable, Hashable {
         self.insight = insight
         self.status = status
         self.userNotes = userNotes
+        self.videoSummaryMode = videoSummaryMode
+        self.followUps = followUps
     }
 
     var searchableText: String {
-        ([title, rawText, normalizedText, userNotes, sourceURL?.absoluteString ?? ""] +
+        ([title, rawText, normalizedText, userNotes, sourceURL?.absoluteString ?? "", insight.summary, insight.structuredMarkdown ?? ""] +
          insight.tags +
-         insight.keyPoints +
          insight.entities +
-         insight.suggestedCollections +
-         attachments.map(\.filename))
+         insight.limitations +
+         followUps.flatMap { [$0.question, $0.answer] } +
+         attachments.flatMap { [$0.filename, $0.extractedText ?? ""] })
         .joined(separator: " ")
     }
-}
 
-struct MemoryCollection: Identifiable, Hashable {
-    var id: String { name }
-    var name: String
-    var itemCount: Int
-    var tags: [String]
-    var latestDate: Date?
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case createdAt
+        case updatedAt
+        case title
+        case sourceKind
+        case captureQuality
+        case sourceURL
+        case sourceAppName
+        case rawText
+        case normalizedText
+        case attachments
+        case insight
+        case status
+        case userNotes
+        case videoSummaryMode
+        case followUps
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let fallbackCreatedAt = Date()
+
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt) ?? fallbackCreatedAt
+        updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? createdAt
+        title = try container.decodeIfPresent(String.self, forKey: .title) ?? String(localized: "未命名记忆")
+        sourceKind = try container.decodeIfPresent(MemorySourceKind.self, forKey: .sourceKind) ?? .manual
+        captureQuality = try container.decodeIfPresent(CaptureQuality.self, forKey: .captureQuality) ?? .unknown
+        sourceURL = try container.decodeIfPresent(URL.self, forKey: .sourceURL)
+        sourceAppName = try container.decodeIfPresent(String.self, forKey: .sourceAppName)
+        rawText = try container.decodeIfPresent(String.self, forKey: .rawText) ?? ""
+        normalizedText = try container.decodeIfPresent(String.self, forKey: .normalizedText) ?? ""
+        attachments = try container.decodeIfPresent([CaptureAttachment].self, forKey: .attachments) ?? []
+        insight = try container.decodeIfPresent(AIInsight.self, forKey: .insight) ?? .empty
+        status = try container.decodeIfPresent(ProcessingStatus.self, forKey: .status) ?? .ready
+        userNotes = try container.decodeIfPresent(String.self, forKey: .userNotes) ?? ""
+        videoSummaryMode = try container.decodeIfPresent(VideoSummaryMode.self, forKey: .videoSummaryMode)
+        followUps = try container.decodeIfPresent([MemoryFollowUp].self, forKey: .followUps) ?? []
+    }
 }
 
 struct QAResponse: Identifiable, Hashable {

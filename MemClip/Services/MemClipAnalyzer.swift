@@ -5,10 +5,8 @@ struct MemoryAnalyzer {
         var updated = item
         let text = bestText(for: item)
         let title = title(for: item, text: text)
-        let keyPoints = keyPoints(from: text)
         let tags = tags(for: item, text: text)
         let entities = entities(from: text, sourceURL: item.sourceURL)
-        let collections = collections(for: item, tags: tags, text: text)
         let limitations = limitations(for: item)
 
         updated.title = title
@@ -16,10 +14,8 @@ struct MemoryAnalyzer {
         updated.insight = AIInsight(
             summary: summary(from: text, fallbackTitle: title),
             structuredMarkdown: nil,
-            keyPoints: keyPoints,
             entities: entities,
             tags: tags,
-            suggestedCollections: collections,
             limitations: limitations
         )
         updated.captureQuality = captureQuality(for: item)
@@ -77,44 +73,18 @@ struct MemoryAnalyzer {
         return String(clean.prefix(180))
     }
 
-    private func keyPoints(from text: String) -> [String] {
-        let separators = CharacterSet(charactersIn: "。！？!?;\n")
-        let sentences = text
-            .components(separatedBy: separators)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { $0.count >= 6 }
-
-        return Array(sentences.prefix(4))
-    }
-
     private func tags(for item: MemoryItem, text: String) -> [String] {
-        let lowercase = text.lowercased()
-        var tags = Set<String>()
+        var seedTags: [String] = []
 
-        if item.sourceKind == .screenshot { tags.insert("截图") }
-        if item.sourceKind == .url || item.sourceURL != nil { tags.insert("链接") }
-        if item.attachments.contains(where: { $0.kind == .image || $0.kind == .screenshot }) { tags.insert("图片") }
-        if item.attachments.contains(where: { $0.kind == .pdf }) { tags.insert("PDF") }
-        if item.sourceURL?.host?.contains("weibo") == true || lowercase.contains("weibo") || text.contains("微博") {
-            tags.insert("微博")
+        if item.sourceKind == .screenshot { seedTags.append("图片") }
+        if item.sourceKind == .url || item.sourceURL != nil { seedTags.append("文章") }
+        if item.attachments.contains(where: { $0.kind == .image || $0.kind == .screenshot }) { seedTags.append("图片") }
+        if item.attachments.contains(where: { $0.kind == .pdf || $0.kind == .file }) { seedTags.append("文件") }
+        if item.sourceURL?.host?.contains("weibo") == true || text.localizedCaseInsensitiveContains("weibo") || text.contains("微博") {
+            seedTags.append("社交内容")
         }
 
-        let dictionary: [(String, [String])] = [
-            ("旅行", ["旅行", "酒店", "机票", "行程", "景点", "路线"]),
-            ("美食", ["餐厅", "美食", "探店", "咖啡", "外卖", "奶茶"]),
-            ("学习", ["课程", "论文", "学习", "笔记", "知识", "教程"]),
-            ("工作", ["会议", "项目", "需求", "方案", "客户", "任务"]),
-            ("购物", ["订单", "价格", "优惠", "购买", "购物", "快递"]),
-            ("账单", ["账单", "小票", "支付", "消费", "金额", "¥", "￥"]),
-            ("待办", ["待办", "提醒", "明天", "今天", "截止", "deadline"]),
-            ("视频", ["视频", "直播", "字幕", "播放"])
-        ]
-
-        for (tag, keywords) in dictionary where keywords.contains(where: { lowercase.contains($0.lowercased()) }) {
-            tags.insert(tag)
-        }
-
-        return Array(tags).sorted()
+        return MemoryTagTaxonomy.tags(matching: text, seedTags: seedTags)
     }
 
     private func entities(from text: String, sourceURL: URL?) -> [String] {
@@ -129,27 +99,6 @@ struct MemoryAnalyzer {
         entities.formUnion(matches(in: text, pattern: #"\d{4}[-/]\d{1,2}[-/]\d{1,2}"#))
 
         return Array(entities).sorted()
-    }
-
-    private func collections(for item: MemoryItem, tags: [String], text: String) -> [String] {
-        var collections = Set<String>()
-
-        if tags.contains("微博") { collections.insert("微博收藏") }
-        if tags.contains("截图") { collections.insert("截图导入") }
-        if tags.contains("旅行") { collections.insert("旅行攻略") }
-        if tags.contains("美食") { collections.insert("美食探店") }
-        if tags.contains("学习") { collections.insert("学习资料") }
-        if tags.contains("工作") { collections.insert("工作资料") }
-        if tags.contains("购物") || tags.contains("账单") { collections.insert("消费与订单") }
-        if tags.contains("待办") { collections.insert("待办与日程") }
-        if tags.contains("链接") { collections.insert("链接稍后看") }
-        if item.attachments.contains(where: { $0.kind == .remoteImage }) { collections.insert("含网页图片") }
-
-        if collections.isEmpty && !text.isEmpty {
-            collections.insert("未分类")
-        }
-
-        return Array(collections).sorted()
     }
 
     private func captureQuality(for item: MemoryItem) -> CaptureQuality {

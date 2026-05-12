@@ -12,54 +12,37 @@ struct ImportedPhotoPayload {
 final class MemoryStore: ObservableObject {
     @Published private(set) var items: [MemoryItem] = []
     @Published var searchText = ""
-    @Published var selectedCollectionName: String?
     @Published var lastQuestion: QAResponse?
     @Published var isProcessing = false
+    @Published private(set) var iCloudSyncStatus: ICloudSyncStatus = .idle
 
     private let repository = MemoryRepository()
     private let pipeline = MemoryProcessingPipeline()
     private let questionAnswering = MemoryQuestionAnswering()
+    private let followUpService = MemoryFollowUpService()
     private var activeProcessingTasks = 0
+    private var iCloudSyncTask: Task<Void, Never>?
 
     var filteredItems: [MemoryItem] {
-        var result = items
-
-        if let selectedCollectionName {
-            result = result.filter { collectionNames(for: $0).contains(selectedCollectionName) }
-        }
+        let result = items
 
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return result }
 
-        return result.filter {
-            ($0.insight.tags + $0.insight.suggestedCollections)
-                .contains { $0.localizedCaseInsensitiveContains(query) }
+        if let matchedIDs = repository.searchItemIDs(matching: query) {
+            let matchedIDSet = Set(matchedIDs)
+            let rankByID = Dictionary(uniqueKeysWithValues: matchedIDs.enumerated().map { ($0.element, $0.offset) })
+            return result
+                .filter { matchedIDSet.contains($0.id) }
+                .sorted { (rankByID[$0.id] ?? Int.max) < (rankByID[$1.id] ?? Int.max) }
         }
+
+        return result.filter { $0.searchableText.localizedCaseInsensitiveContains(query) }
     }
 
-    var collections: [MemoryCollection] {
-        var collectionItems: [String: [MemoryItem]] = [:]
-        for item in items {
-            for name in collectionNames(for: item) {
-                collectionItems[name, default: []].append(item)
-            }
-        }
-
-        return collectionItems.map { name, items in
-            let tags = Array(Set(items.flatMap(\.insight.tags))).sorted()
-            return MemoryCollection(
-                name: name,
-                itemCount: items.count,
-                tags: tags,
-                latestDate: items.map(\.updatedAt).max()
-            )
-        }
-        .sorted {
-            if $0.itemCount == $1.itemCount {
-                return $0.name < $1.name
-            }
-            return $0.itemCount > $1.itemCount
-        }
+    var availableTags: [String] {
+        let activeTags = Set(items.flatMap(\.insight.tags))
+        return MemoryTagTaxonomy.canonicalTags.filter { activeTags.contains($0) }
     }
 
     func item(withID id: MemoryItem.ID) -> MemoryItem? {
@@ -67,7 +50,11 @@ final class MemoryStore: ObservableObject {
     }
 
     func load() async {
-        items = repository.loadItems()
+        let localItems = repository.loadItems()
+        items = localItems
+        if AppConstants.isICloudDriveSyncEnabled {
+            await importItemsFromICloud(localItems: localItems)
+        }
         await ingestPendingShares()
     }
 
@@ -77,10 +64,29 @@ final class MemoryStore: ObservableObject {
         return await ingestPendingShares()
     }
 
-    func captureFlash(text: String, urlString: String) async {
+    func syncWithICloudDrive() {
+        guard AppConstants.isICloudDriveSyncEnabled else { return }
+        exportItemsToICloud(items, debounce: false)
+    }
+
+    func exportArchiveDocument() throws -> MemClipArchiveDocument {
+        let data = try repository.exportArchiveData(items: items)
+        return MemClipArchiveDocument(data: data)
+    }
+
+    @discardableResult
+    func importArchiveData(_ data: Data) throws -> MemClipArchiveImportResult {
+        let result = try repository.importArchiveData(data, mergingWith: items)
+        items = repository.loadItems()
+        exportItemsToICloud(items, debounce: false)
+        return result
+    }
+
+    func captureFlash(text: String, urlString: String, videoSummaryMode: VideoSummaryMode? = nil) async {
         let cleanText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         let url = URL(string: cleanURL).flatMap { $0.scheme == nil ? URL(string: "https://\(cleanURL)") : $0 }
+        let resolvedVideoSummaryMode = self.videoSummaryMode(for: url, preferred: videoSummaryMode)
 
         guard !cleanText.isEmpty || url != nil else { return }
 
@@ -89,9 +95,12 @@ final class MemoryStore: ObservableObject {
             sourceKind: url == nil ? .text : .url,
             captureQuality: url == nil ? .textOnly : .extractedWebContent,
             sourceURL: url,
-            rawText: cleanText
+            rawText: cleanText,
+            videoSummaryMode: resolvedVideoSummaryMode
         )
 
+        beginProcessingTask()
+        defer { finishProcessingTask() }
         item = await process(item)
         upsert(item)
     }
@@ -160,7 +169,8 @@ final class MemoryStore: ObservableObject {
             sourceURL: url,
             sourceAppName: sourceAppName,
             rawText: url.absoluteString,
-            status: .awaitingConfirmation
+            status: .awaitingConfirmation,
+            videoSummaryMode: VideoTranscriptService.isSupportedVideoURL(url) ? .brief : nil
         )
 
         upsert(item)
@@ -174,16 +184,15 @@ final class MemoryStore: ObservableObject {
     @discardableResult
     func startImportPhotos(_ photoPayloads: [ImportedPhotoPayload]) -> [MemoryItem.ID] {
         guard !photoPayloads.isEmpty else { return [] }
-        var importedIDs: [MemoryItem.ID] = []
+        var item = MemoryItem(
+            title: photoPayloads.count > 1 ? String(localized: "照片组导入") : String(localized: "照片导入"),
+            sourceKind: .image,
+            captureQuality: .originalAttachment,
+            status: .awaitingConfirmation
+        )
 
+        var importFailures: [String] = []
         for photoPayload in photoPayloads {
-            var item = MemoryItem(
-                title: String(localized: "照片导入"),
-                sourceKind: .image,
-                captureQuality: .originalAttachment,
-                status: .awaitingConfirmation
-            )
-
             do {
                 let attachment = try repository.saveAttachmentData(
                     photoPayload.data,
@@ -192,17 +201,19 @@ final class MemoryStore: ObservableObject {
                     for: item.id,
                     uniformTypeIdentifier: photoPayload.uniformTypeIdentifier
                 )
-                item.attachments = [attachment]
+                item.attachments.append(attachment)
             } catch {
-                item.status = .failed
-                item.insight.limitations.append(String(format: String(localized: "照片导入失败：%@"), error.localizedDescription))
+                importFailures.append(String(format: String(localized: "照片导入失败：%@"), error.localizedDescription))
             }
-
-            upsert(item)
-            importedIDs.append(item.id)
         }
 
-        return importedIDs
+        item.insight.limitations.append(contentsOf: importFailures)
+        if item.attachments.isEmpty {
+            item.status = .failed
+        }
+
+        upsert(item)
+        return [item.id]
     }
 
     @discardableResult
@@ -226,10 +237,11 @@ final class MemoryStore: ObservableObject {
                 sourceKind: .shareExtension,
                 captureQuality: captureQuality,
                 sourceURL: payload.url,
-                sourceAppName: payload.sourceAppName,
-                rawText: payload.text,
-                status: .awaitingConfirmation
-            )
+            sourceAppName: payload.sourceAppName,
+            rawText: payload.text,
+            status: .awaitingConfirmation,
+            videoSummaryMode: videoSummaryMode(for: payload.url, preferred: nil)
+        )
 
             item.attachments = payload.attachments.map {
                 repository.importPendingAttachment($0, for: item.id)
@@ -242,8 +254,13 @@ final class MemoryStore: ObservableObject {
         return importedIDs
     }
 
-    func confirmPendingImport(_ id: MemoryItem.ID) {
+    func confirmPendingImport(_ id: MemoryItem.ID, videoSummaryMode: VideoSummaryMode? = nil) {
         guard var item = item(withID: id), item.status == .awaitingConfirmation else { return }
+        if let videoSummaryMode {
+            item.videoSummaryMode = videoSummaryMode
+        } else if let url = item.sourceURL, VideoTranscriptService.isSupportedVideoURL(url), item.videoSummaryMode == nil {
+            item.videoSummaryMode = .brief
+        }
         item.status = .extracting
         item.updatedAt = Date()
         upsert(item)
@@ -255,18 +272,8 @@ final class MemoryStore: ObservableObject {
         delete(item)
     }
 
-    func clearCollectionFilter() {
-        selectedCollectionName = nil
+    func clearFilters() {
         searchText = ""
-    }
-
-    func selectCollection(_ collection: MemoryCollection) {
-        selectedCollectionName = selectedCollectionName == collection.name ? nil : collection.name
-        searchText = ""
-    }
-
-    private func collectionNames(for item: MemoryItem) -> [String] {
-        item.insight.suggestedCollections.isEmpty ? [String(localized: "未分类")] : item.insight.suggestedCollections
     }
 
     func ask(_ question: String) {
@@ -274,15 +281,52 @@ final class MemoryStore: ObservableObject {
         guard !clean.isEmpty else { return }
         lastQuestion = questionAnswering.answer(
             question: clean,
-            in: selectedCollectionName,
             items: items
         )
+    }
+
+    @discardableResult
+    func submitFollowUp(for itemID: MemoryItem.ID, request: MemoryFollowUpRequest) async throws -> MemoryFollowUp {
+        let cleanQuestion = request.question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanQuestion.isEmpty else {
+            throw MemoryFollowUpError.emptyQuestion
+        }
+        guard let contextItem = item(withID: itemID) else {
+            throw MemoryFollowUpError.itemUnavailable
+        }
+
+        let cleanRequest = MemoryFollowUpRequest(
+            question: cleanQuestion,
+            inputMode: request.inputMode,
+            transcriptSource: request.transcriptSource,
+            transcriptConfidence: request.transcriptConfidence
+        )
+        let followUp = try await followUpService.answer(item: contextItem, request: cleanRequest)
+
+        guard var currentItem = item(withID: itemID) else {
+            throw MemoryFollowUpError.itemUnavailable
+        }
+        currentItem.followUps.append(followUp)
+        currentItem.updatedAt = Date()
+        upsert(currentItem)
+
+        return followUp
+    }
+
+    func removeFollowUp(_ followUpID: MemoryFollowUp.ID, from itemID: MemoryItem.ID) {
+        guard var item = item(withID: itemID) else { return }
+        let originalCount = item.followUps.count
+        item.followUps.removeAll { $0.id == followUpID }
+        guard item.followUps.count != originalCount else { return }
+        item.updatedAt = Date()
+        upsert(item)
     }
 
     func delete(_ item: MemoryItem) {
         items.removeAll { $0.id == item.id }
         repository.deleteAttachments(for: item.id)
         repository.saveItems(items)
+        exportItemsToICloud(items, debounce: false)
     }
 
     private func process(_ item: MemoryItem) async -> MemoryItem {
@@ -310,6 +354,51 @@ final class MemoryStore: ObservableObject {
         }
         items.sort { $0.updatedAt > $1.updatedAt }
         repository.saveItems(items)
+        exportItemsToICloud(items)
+    }
+
+    private func importItemsFromICloud(localItems: [MemoryItem]) async {
+        iCloudSyncStatus = .syncing
+        do {
+            let result = try await repository.importItemsFromICloud(localItems: localItems)
+            if result.didUpdateLocalStore {
+                items = result.items
+                repository.saveItems(result.items)
+            }
+            iCloudSyncStatus = .synced(Date())
+        } catch {
+            iCloudSyncStatus = iCloudSyncStatus(from: error)
+        }
+    }
+
+    private func exportItemsToICloud(_ snapshot: [MemoryItem], debounce: Bool = true) {
+        guard AppConstants.isICloudDriveSyncEnabled else { return }
+        iCloudSyncTask?.cancel()
+        iCloudSyncStatus = .syncing
+        iCloudSyncTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                if debounce {
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                }
+                guard !Task.isCancelled else { return }
+                try await repository.exportItemsToICloud(snapshot)
+                guard !Task.isCancelled else { return }
+                iCloudSyncStatus = .synced(Date())
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                iCloudSyncStatus = iCloudSyncStatus(from: error)
+            }
+        }
+    }
+
+    private func iCloudSyncStatus(from error: Error) -> ICloudSyncStatus {
+        if let error = error as? ICloudDriveSyncError {
+            return .unavailable(error.localizedDescription)
+        }
+        return .failed(error.localizedDescription)
     }
 
     private func beginProcessingTask() {
@@ -320,6 +409,13 @@ final class MemoryStore: ObservableObject {
     private func finishProcessingTask() {
         activeProcessingTasks = max(activeProcessingTasks - 1, 0)
         isProcessing = activeProcessingTasks > 0
+    }
+
+    private func videoSummaryMode(for url: URL?, preferred: VideoSummaryMode?) -> VideoSummaryMode? {
+        guard let url, VideoTranscriptService.isSupportedVideoURL(url) else {
+            return nil
+        }
+        return preferred ?? .brief
     }
 
     private func sourceKind(for url: URL) -> MemorySourceKind {

@@ -1,21 +1,22 @@
 import SwiftUI
 
 struct MemoryListView: View {
-    @ObservedObject var store: MemoryStore
+    let items: [MemoryItem]
     @Binding var selectedItemID: MemoryItem.ID?
+    let onDelete: (MemoryItem) -> Void
 
     var body: some View {
         List {
-            if store.filteredItems.isEmpty {
+            if items.isEmpty {
                 Color.clear
                     .frame(height: 1)
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
-                    .accessibilityHidden(true)
+                .accessibilityHidden(true)
             }
 
-            ForEach(store.filteredItems) { item in
+            ForEach(items) { item in
                 Button {
                     selectedItemID = item.id
                 } label: {
@@ -29,7 +30,7 @@ struct MemoryListView: View {
                 .accessibilityAddTraits(selectedItemID == item.id ? .isSelected : [])
                     .swipeActions {
                         Button(role: .destructive) {
-                            store.delete(item)
+                            onDelete(item)
                         } label: {
                             Label("删除", systemImage: "trash")
                         }
@@ -41,7 +42,7 @@ struct MemoryListView: View {
         .scrollContentBackground(.hidden)
         .background(MemoryTheme.background)
         .overlay {
-            if store.filteredItems.isEmpty {
+            if items.isEmpty {
                 ContentUnavailableView(
                     "还没有内容",
                     systemImage: "tray",

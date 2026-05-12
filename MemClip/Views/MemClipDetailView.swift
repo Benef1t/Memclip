@@ -5,10 +5,14 @@ struct MemoryDetailView: View {
     @State private var isImageExpanded = false
     @State private var isImageViewerPresented = false
     @State private var imageViewerDragOffset: CGSize = .zero
+    @State private var selectedImageID: CaptureAttachment.ID?
+    @State private var followUpSheetContext: FollowUpSheetContext?
 
     let item: MemoryItem?
     var onConfirmPendingImport: ((MemoryItem.ID) -> Void)?
     var onCancelPendingImport: ((MemoryItem.ID) -> Void)?
+    var onSubmitFollowUp: ((MemoryItem.ID, MemoryFollowUpRequest) async throws -> MemoryFollowUp)?
+    var onRemoveFollowUp: ((MemoryItem.ID, MemoryFollowUp.ID) -> Void)?
 
     private let backgroundColor = MemoryTheme.background
     private let heroBackgroundColor = Color.black
@@ -33,7 +37,7 @@ struct MemoryDetailView: View {
                     ContentUnavailableView(
                         "选择一条记忆",
                         systemImage: "sidebar.right",
-                        description: Text("摘要、标签和合集会显示在这里。")
+                        description: Text("摘要和标签会显示在这里。")
                     )
                     .foregroundStyle(.white.opacity(0.84))
                 }
@@ -46,6 +50,28 @@ struct MemoryDetailView: View {
                 fullScreenImageViewer(for: item)
                     .transition(.opacity)
                     .zIndex(10)
+            }
+        }
+        .onChange(of: item?.id) { _, _ in
+            selectedImageID = nil
+            isImageViewerPresented = false
+            imageViewerDragOffset = .zero
+            followUpSheetContext = nil
+        }
+        .sheet(item: $followUpSheetContext) { context in
+            if let item, item.id == context.id {
+                MemoryFollowUpSheet(
+                    item: item,
+                    onSubmit: { request in
+                        guard let onSubmitFollowUp else {
+                            throw MemoryFollowUpError.itemUnavailable
+                        }
+                        return try await onSubmitFollowUp(item.id, request)
+                    },
+                    onRemove: { followUpID in
+                        onRemoveFollowUp?(item.id, followUpID)
+                    }
+                )
             }
         }
     }
@@ -122,7 +148,7 @@ struct MemoryDetailView: View {
                         .controlSize(.large)
                         .tint(.white)
 
-                    Text("模型解析中")
+                    Text("思考中")
                         .font(.system(size: 36, weight: .bold))
                         .foregroundStyle(.white)
 
@@ -143,11 +169,25 @@ struct MemoryDetailView: View {
         .preferredColorScheme(.dark)
     }
 
+    @ViewBuilder
     private func processingPreview(for item: MemoryItem) -> some View {
-        originalImage(for: item)
-            .frame(width: 230, height: 330)
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .shadow(color: Color.black.opacity(0.45), radius: 26, x: 0, y: 18)
+        let imageAttachments = item.displayableImageAttachments
+
+        if imageAttachments.count > 1 {
+            ImageStackCarousel(
+                attachments: imageAttachments,
+                selectedImageID: $selectedImageID,
+                imageWidth: 230,
+                imageHeight: 330,
+                maxPixelSize: 900,
+                cornerRadius: 22
+            )
+        } else {
+            originalImage(for: item)
+                .frame(width: 230, height: 330)
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .shadow(color: Color.black.opacity(0.45), radius: 26, x: 0, y: 18)
+        }
     }
 
     private func processingTopBar(onBack: (() -> Void)? = nil) -> some View {
@@ -160,10 +200,7 @@ struct MemoryDetailView: View {
                 }
             } label: {
                 Image(systemName: "chevron.left")
-                    .font(.title2.weight(.semibold))
-                    .frame(width: 44, height: 44)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .contentShape(Circle())
+                    .memClipGlassCircle()
             }
             .buttonStyle(.plain)
 
@@ -198,6 +235,10 @@ struct MemoryDetailView: View {
 
             topBar(for: item)
         }
+        .overlay(alignment: .bottom) {
+            floatingFollowUpButton(for: item)
+                .padding(.bottom, 18)
+        }
         .toolbar(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden(true)
         .preferredColorScheme(.dark)
@@ -211,22 +252,18 @@ struct MemoryDetailView: View {
             let imageWidth = min(proxy.size.width * (isImageExpanded ? 0.76 : 0.58), isImageExpanded ? 340 : 260)
             let imageHeight = heroHeight - (isImageExpanded ? 96 : 72)
             let imageTopPadding: CGFloat = isImageExpanded ? 64 : 76
+            let imageAttachments = item.displayableImageAttachments
 
             ZStack(alignment: .top) {
                 heroBackgroundColor
 
-                originalImage(for: item)
-                    .frame(width: imageWidth, height: imageHeight)
-                    .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    .shadow(color: Color.black.opacity(0.45), radius: 28, x: 0, y: 18)
+                heroImage(
+                    for: item,
+                    imageAttachments: imageAttachments,
+                    imageWidth: imageWidth,
+                    imageHeight: imageHeight
+                )
                     .padding(.top, imageTopPadding)
-                    .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-                    .onTapGesture {
-                        guard item.primaryImageURL != nil else { return }
-                        presentImageViewer()
-                    }
-                    .accessibilityAddTraits(item.primaryImageURL == nil ? [] : .isButton)
-                    .accessibilityLabel("查看原图")
                     .animation(.spring(response: 0.42, dampingFraction: 0.86), value: isImageExpanded)
             }
             .frame(height: heroHeight)
@@ -239,16 +276,32 @@ struct MemoryDetailView: View {
         .animation(.spring(response: 0.42, dampingFraction: 0.86), value: isImageExpanded)
     }
 
+    @ViewBuilder
     private func topBar(for item: MemoryItem) -> some View {
+        if #available(iOS 26.0, *) {
+            GlassEffectContainer(spacing: 12) {
+                topBarContent(for: item)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 24)
+            .padding(.top, 48)
+            .background(statusBarScrim, alignment: .top)
+        } else {
+            topBarContent(for: item)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 24)
+                .padding(.top, 48)
+                .background(statusBarScrim, alignment: .top)
+        }
+    }
+
+    private func topBarContent(for item: MemoryItem) -> some View {
         HStack {
             Button {
                 dismiss()
             } label: {
                 Image(systemName: "chevron.left")
-                    .font(.title2.weight(.semibold))
-                    .frame(width: 44, height: 44)
-                    .background(.ultraThinMaterial, in: Circle())
-                    .contentShape(Circle())
+                    .memClipGlassCircle()
             }
             .buttonStyle(.plain)
 
@@ -256,9 +309,7 @@ struct MemoryDetailView: View {
 
             ShareLink(item: shareText(for: item)) {
                 Image(systemName: "square.and.arrow.up")
-                    .font(.title2.weight(.semibold))
-                    .frame(width: 44, height: 44)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .memClipGlassCircle()
             }
             .buttonStyle(.plain)
 
@@ -268,16 +319,10 @@ struct MemoryDetailView: View {
                 }
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.title2.weight(.semibold))
-                    .frame(width: 44, height: 44)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .memClipGlassCircle()
             }
             .buttonStyle(.plain)
         }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 24)
-        .padding(.top, 48)
-        .background(statusBarScrim, alignment: .top)
     }
 
     private var statusBarScrim: some View {
@@ -301,7 +346,7 @@ struct MemoryDetailView: View {
                 .opacity(imageViewerBackdropOpacity)
                 .ignoresSafeArea()
 
-            originalImage(for: item, maxPixelSize: 2_400)
+            originalImage(url: selectedImageURL(for: item), maxPixelSize: 2_400)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, 14)
                 .offset(imageViewerDragOffset)
@@ -314,9 +359,7 @@ struct MemoryDetailView: View {
                 dismissImageViewer()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.headline.weight(.semibold))
-                    .frame(width: 44, height: 44)
-                    .background(.ultraThinMaterial, in: Circle())
+                    .memClipGlassCircle(font: .headline.weight(.semibold))
             }
             .buttonStyle(.plain)
             .foregroundStyle(.white)
@@ -375,13 +418,9 @@ struct MemoryDetailView: View {
             header(for: item)
             insightSection(for: item)
 
-            if !item.insight.keyPoints.isEmpty {
-                keyPointsSection(item.insight.keyPoints)
-            }
-
             tokenWrap(title: String(localized: "标签"), values: item.insight.tags)
-            tokenWrap(title: String(localized: "合集"), values: item.insight.suggestedCollections)
             tokenWrap(title: String(localized: "实体"), values: item.insight.entities)
+            followUpHistorySection(for: item)
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 24)
@@ -446,18 +485,54 @@ struct MemoryDetailView: View {
         }
     }
 
-    private func keyPointsSection(_ points: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("重点")
-                .font(.headline.bold())
+    @ViewBuilder
+    private func followUpHistorySection(for item: MemoryItem) -> some View {
+        if !item.followUps.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("问一问记录")
+                    .font(.headline.bold())
 
-            ForEach(points, id: \.self) { point in
-                Label(point, systemImage: "checkmark.circle")
-                    .font(.body)
-                    .foregroundStyle(Color.white.opacity(0.86))
-                    .labelStyle(.titleAndIcon)
+                ForEach(item.followUps.suffix(3)) { followUp in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(followUp.question)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .lineLimit(2)
+
+                        Text(followUp.answer)
+                            .font(.callout)
+                            .foregroundStyle(Color.white.opacity(0.66))
+                            .lineLimit(4)
+                            .lineSpacing(3)
+                    }
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
             }
         }
+    }
+
+    private func floatingFollowUpButton(for item: MemoryItem) -> some View {
+        Button {
+            followUpSheetContext = FollowUpSheetContext(id: item.id)
+        } label: {
+            Label("问一问", systemImage: "bubble.left.and.text.bubble.right.fill")
+                .font(.subheadline.weight(.semibold))
+                .labelStyle(.titleAndIcon)
+                .frame(width: 124, height: 38)
+                .foregroundStyle(.white)
+                .memClipGlassCapsule(
+                    tint: Color.accentColor.opacity(0.22),
+                    fallbackStyle: AnyShapeStyle(Color.accentColor.opacity(0.96)),
+                    strokeColor: Color.white.opacity(0.16)
+                )
+                .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(onSubmitFollowUp == nil)
+        .opacity(onSubmitFollowUp == nil ? 0.5 : 1)
+        .accessibilityLabel(Text("问一问这条记忆"))
     }
 
     private func tokenWrap(title: String, values: [String]) -> some View {
@@ -486,11 +561,59 @@ struct MemoryDetailView: View {
 
     @ViewBuilder
     private func originalImage(for item: MemoryItem, maxPixelSize: CGFloat = 1_600) -> some View {
+        originalImage(url: item.primaryImageURL, maxPixelSize: maxPixelSize)
+    }
+
+    @ViewBuilder
+    private func originalImage(url: URL?, maxPixelSize: CGFloat = 1_600) -> some View {
         MemoryAsyncImage(
-            url: item.primaryImageURL,
+            url: url,
             maxPixelSize: maxPixelSize,
             placeholderFont: .largeTitle
         )
+    }
+
+    @ViewBuilder
+    private func heroImage(
+        for item: MemoryItem,
+        imageAttachments: [CaptureAttachment],
+        imageWidth: CGFloat,
+        imageHeight: CGFloat
+    ) -> some View {
+        if imageAttachments.count > 1 {
+            ImageStackCarousel(
+                attachments: imageAttachments,
+                selectedImageID: $selectedImageID,
+                imageWidth: imageWidth,
+                imageHeight: imageHeight,
+                maxPixelSize: 1_600,
+                cornerRadius: 22
+            ) {
+                guard selectedImageURL(for: item) != nil else { return }
+                presentImageViewer()
+            }
+        } else {
+            originalImage(for: item)
+                .frame(width: imageWidth, height: imageHeight)
+                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .shadow(color: Color.black.opacity(0.45), radius: 28, x: 0, y: 18)
+                .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .onTapGesture {
+                    guard item.primaryImageURL != nil else { return }
+                    presentImageViewer()
+                }
+                .accessibilityAddTraits(item.primaryImageURL == nil ? [] : .isButton)
+                .accessibilityLabel("查看原图")
+        }
+    }
+
+    private func selectedImageURL(for item: MemoryItem) -> URL? {
+        let imageAttachments = item.displayableImageAttachments
+        if let selectedImageID,
+           let selectedAttachment = imageAttachments.first(where: { $0.id == selectedImageID }) {
+            return selectedAttachment.displayImageURL
+        }
+        return item.primaryImageURL
     }
 
     private func isActivelyProcessing(_ item: MemoryItem) -> Bool {
@@ -498,6 +621,15 @@ struct MemoryDetailView: View {
     }
 
     private func processingMessage(for item: MemoryItem) -> String {
+        if item.videoSummaryMode != nil {
+            return String(localized: "正在读取视频字幕，按时间轴切块并生成总结。")
+        }
+
+        let imageCount = item.displayableImageAttachments.count
+        if imageCount > 1 {
+            return String(format: String(localized: "正在读取 %d 张关联图片并等待 AI 返回整体总结。"), imageCount)
+        }
+
         switch item.sourceKind {
         case .image, .screenshot:
             return String(localized: "正在读取图片内容并等待 AI 返回结果。")
@@ -509,8 +641,17 @@ struct MemoryDetailView: View {
     }
 
     private func confirmationMessage(for item: MemoryItem) -> String {
+        if item.videoSummaryMode != nil {
+            return String(localized: "已接收到视频链接。当前只支持有字幕视频；确认后会按字幕时间轴切块并生成总结。")
+        }
+
         if item.sourceURL != nil {
             return String(localized: "已从分享菜单接收到链接。确认后会抓取原文和附图，并交给 AI 整理。")
+        }
+
+        let imageCount = item.displayableImageAttachments.count
+        if imageCount > 1 {
+            return String(format: String(localized: "已接收到 %d 张关联图片。确认后会一起上传给 AI 识别并整理成一条记忆；取消会删除本次选择的数据。"), imageCount)
         }
 
         if item.attachments.contains(where: { $0.kind == .image || $0.kind == .screenshot }) {
@@ -525,8 +666,16 @@ struct MemoryDetailView: View {
     }
 
     private func confirmationTitle(for item: MemoryItem) -> String {
+        if item.displayableImageAttachments.count > 1 {
+            return String(localized: "识别这组图片？")
+        }
+
         if item.attachments.contains(where: { $0.kind == .image || $0.kind == .screenshot }) {
             return String(localized: "识别此图片？")
+        }
+
+        if item.videoSummaryMode != nil {
+            return String(localized: "总结此视频？")
         }
 
         return String(localized: "识别此导入？")
@@ -600,4 +749,138 @@ struct MemoryDetailView: View {
         formatter.dateFormat = "yyyy/M/d HH:mm"
         return formatter
     }()
+}
+
+private struct FollowUpSheetContext: Identifiable, Equatable {
+    let id: MemoryItem.ID
+}
+
+private struct ImageStackCarousel: View {
+    let attachments: [CaptureAttachment]
+    @Binding var selectedImageID: CaptureAttachment.ID?
+    let imageWidth: CGFloat
+    let imageHeight: CGFloat
+    let maxPixelSize: CGFloat
+    let cornerRadius: CGFloat
+    var onTap: (() -> Void)?
+
+    @State private var dragOffset: CGFloat = 0
+
+    private var selectedIndex: Int {
+        guard
+            let selectedImageID,
+            let index = attachments.firstIndex(where: { $0.id == selectedImageID })
+        else {
+            return 0
+        }
+        return index
+    }
+
+    private var indexedAttachments: [IndexedImageAttachment] {
+        attachments.enumerated().map {
+            IndexedImageAttachment(index: $0.offset, attachment: $0.element)
+        }
+    }
+
+    private var visibleAttachments: [IndexedImageAttachment] {
+        indexedAttachments.filter { abs($0.index - selectedIndex) <= 3 }
+    }
+
+    var body: some View {
+        ZStack {
+            ForEach(visibleAttachments) { indexedAttachment in
+                let relativeIndex = indexedAttachment.index - selectedIndex
+                imageCard(for: indexedAttachment.attachment, relativeIndex: relativeIndex)
+            }
+        }
+        .frame(width: imageWidth + 96, height: imageHeight + 34)
+        .contentShape(Rectangle())
+        .gesture(dragGesture)
+        .onTapGesture {
+            onTap?()
+        }
+        .onAppear(perform: normalizeSelection)
+        .onChange(of: attachments.map(\.id)) { _, _ in
+            normalizeSelection()
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(String(format: String(localized: "图片 %d/%d"), selectedIndex + 1, attachments.count)))
+        .accessibilityHint(Text(String(localized: "横向滑动切换图片，点击查看原图")))
+    }
+
+    private func imageCard(for attachment: CaptureAttachment, relativeIndex: Int) -> some View {
+        let depth = min(abs(relativeIndex), 3)
+        return MemoryAsyncImage(
+            url: attachment.displayImageURL,
+            maxPixelSize: maxPixelSize,
+            placeholderFont: .largeTitle
+        )
+        .frame(width: imageWidth, height: imageHeight)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .shadow(color: Color.black.opacity(relativeIndex == 0 ? 0.46 : 0.28), radius: relativeIndex == 0 ? 28 : 16, x: 0, y: relativeIndex == 0 ? 18 : 10)
+        .scaleEffect(1 - CGFloat(depth) * 0.055)
+        .rotationEffect(.degrees(Double(relativeIndex) * 2.2))
+        .offset(x: horizontalOffset(for: relativeIndex), y: CGFloat(depth) * 9)
+        .opacity(depth == 3 ? 0.48 : 1)
+        .zIndex(Double(10 - depth))
+        .allowsHitTesting(relativeIndex == 0)
+        .animation(.spring(response: 0.34, dampingFraction: 0.86), value: selectedImageID)
+        .animation(.interactiveSpring(response: 0.22, dampingFraction: 0.88), value: dragOffset)
+    }
+
+    private func horizontalOffset(for relativeIndex: Int) -> CGFloat {
+        let depthOffset = CGFloat(relativeIndex) * 34
+        let dragInfluence = relativeIndex == 0 ? dragOffset * 0.45 : dragOffset * 0.12
+        return depthOffset + dragInfluence
+    }
+
+    private var dragGesture: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
+                dragOffset = value.translation.width
+            }
+            .onEnded { value in
+                let horizontalDistance = value.translation.width
+                let verticalDistance = value.translation.height
+                let threshold = max(48, imageWidth * 0.18)
+                let currentIndex = selectedIndex
+                var nextIndex = currentIndex
+
+                if abs(horizontalDistance) > abs(verticalDistance) {
+                    if horizontalDistance < -threshold {
+                        nextIndex = min(currentIndex + 1, attachments.count - 1)
+                    } else if horizontalDistance > threshold {
+                        nextIndex = max(currentIndex - 1, 0)
+                    }
+                }
+
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                    if attachments.indices.contains(nextIndex) {
+                        selectedImageID = attachments[nextIndex].id
+                    }
+                    dragOffset = 0
+                }
+            }
+    }
+
+    private func normalizeSelection() {
+        guard !attachments.isEmpty else {
+            selectedImageID = nil
+            return
+        }
+
+        if let selectedImageID,
+           attachments.contains(where: { $0.id == selectedImageID }) {
+            return
+        }
+
+        selectedImageID = attachments[0].id
+    }
+
+    private struct IndexedImageAttachment: Identifiable {
+        var id: CaptureAttachment.ID { attachment.id }
+        let index: Int
+        let attachment: CaptureAttachment
+    }
 }

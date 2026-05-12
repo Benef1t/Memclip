@@ -6,6 +6,7 @@ struct MemoryProcessingPipeline {
     private let analyzer = MemoryAnalyzer()
     private let enrichmentService = AIEnrichmentService()
     private let webFetcher = WebContentFetcher()
+    private let videoSummaryService = VideoSummaryService()
     private let repository = MemoryRepository()
     private let maxWebImageCount = 8
     private let maxWebImageBytes = 10 * 1_024 * 1_024
@@ -17,6 +18,10 @@ struct MemoryProcessingPipeline {
         working = recognizeTextFromAttachments(working)
 
         if let url = working.sourceURL {
+            if VideoTranscriptService.isSupportedVideoURL(url) {
+                return await videoSummaryService.process(working, mode: working.videoSummaryMode ?? .brief)
+            }
+
             let webResult = await webFetcher.extract(from: url)
             let webText = webText(from: webResult)
             if working.rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
