@@ -69,13 +69,32 @@ private struct SwipeableMemoryRowView: View {
     @GestureState private var dragTranslation: CGFloat = 0
 
     private let actionWidth: CGFloat = 88
+    private let overshootLimit: CGFloat = 24
 
     private var restingOffset: CGFloat {
         isOpen ? -actionWidth : 0
     }
 
     private var displayedOffset: CGFloat {
-        min(0, max(-actionWidth, restingOffset + dragTranslation))
+        let rawOffset = restingOffset + dragTranslation
+        if rawOffset > 0 {
+            return rubberBand(rawOffset, limit: overshootLimit)
+        }
+
+        if rawOffset < -actionWidth {
+            let overshoot = rubberBand(abs(rawOffset + actionWidth), limit: overshootLimit)
+            return -actionWidth - overshoot
+        }
+
+        return rawOffset
+    }
+
+    private var revealProgress: CGFloat {
+        min(1, abs(displayedOffset) / actionWidth)
+    }
+
+    private var deleteButtonScale: CGFloat {
+        0.86 + revealProgress * 0.14
     }
 
     var body: some View {
@@ -103,24 +122,33 @@ private struct SwipeableMemoryRowView: View {
                 }
                 .simultaneousGesture(dragGesture)
         }
-        .animation(.spring(response: 0.22, dampingFraction: 0.86), value: isOpen)
+        .animation(.interactiveSpring(response: 0.34, dampingFraction: 0.72, blendDuration: 0.08), value: isOpen)
     }
 
     private var deleteButton: some View {
         Button(role: .destructive) {
             onDelete()
         } label: {
-            VStack(spacing: 5) {
-                Image(systemName: "trash")
-                    .font(.headline)
-                Text("删除")
-                    .font(.caption.weight(.semibold))
-            }
+            Image(systemName: "trash")
+                .foregroundStyle(.white)
+                .memClipGlassCircle(
+                    size: 54,
+                    font: .title3.weight(.semibold),
+                    tint: Color.red.opacity(0.28),
+                    fallbackStyle: AnyShapeStyle(Color.red.opacity(0.86))
+                )
+                .overlay {
+                    Circle()
+                        .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                }
+                .shadow(color: Color.red.opacity(0.32), radius: 16, x: 0, y: 8)
         }
-        .foregroundStyle(.white)
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("删除"))
         .frame(width: actionWidth)
         .frame(maxHeight: .infinity)
-        .background(Color.red.opacity(0.92), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .scaleEffect(deleteButtonScale)
+        .opacity(revealProgress)
         .allowsHitTesting(isOpen)
         .accessibilityHidden(!isOpen)
     }
@@ -149,6 +177,11 @@ private struct SwipeableMemoryRowView: View {
 
     private func isHorizontalDrag(_ value: DragGesture.Value) -> Bool {
         abs(value.translation.width) > abs(value.translation.height)
+    }
+
+    private func rubberBand(_ distance: CGFloat, limit: CGFloat) -> CGFloat {
+        guard distance > 0 else { return 0 }
+        return limit * (1 - (1 / ((distance / limit) + 1)))
     }
 }
 
