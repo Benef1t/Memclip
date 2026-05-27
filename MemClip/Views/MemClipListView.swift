@@ -4,42 +4,45 @@ struct MemoryListView: View {
     let items: [MemoryItem]
     @Binding var selectedItemID: MemoryItem.ID?
     let onDelete: (MemoryItem) -> Void
+    @State private var openSwipeItemID: MemoryItem.ID?
 
     var body: some View {
-        List {
+        ScrollView {
             if items.isEmpty {
                 Color.clear
                     .frame(height: 1)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                .accessibilityHidden(true)
-            }
-
-            ForEach(items) { item in
-                Button {
-                    selectedItemID = item.id
-                } label: {
-                    MemoryRowView(item: item, isSelected: selectedItemID == item.id)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .accessibilityAddTraits(selectedItemID == item.id ? .isSelected : [])
-                    .swipeActions {
-                        Button(role: .destructive) {
-                            onDelete(item)
-                        } label: {
-                            Label("删除", systemImage: "trash")
-                        }
+                    .accessibilityHidden(true)
+            } else {
+                LazyVStack(spacing: 8) {
+                    ForEach(items) { item in
+                        SwipeableMemoryRowView(
+                            item: item,
+                            isSelected: selectedItemID == item.id,
+                            isOpen: openSwipeItemID == item.id,
+                            onSelect: {
+                                openSwipeItemID = nil
+                                selectedItemID = item.id
+                            },
+                            onOpen: {
+                                openSwipeItemID = item.id
+                            },
+                            onClose: {
+                                if openSwipeItemID == item.id {
+                                    openSwipeItemID = nil
+                                }
+                            },
+                            onDelete: {
+                                openSwipeItemID = nil
+                                onDelete(item)
+                            }
+                        )
                     }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
             }
         }
-        .listStyle(.plain)
         .scrollBounceBehavior(.always, axes: .vertical)
-        .scrollContentBackground(.hidden)
         .background(MemoryTheme.background)
         .overlay {
             if items.isEmpty {
@@ -51,6 +54,101 @@ struct MemoryListView: View {
                 .allowsHitTesting(false)
             }
         }
+    }
+}
+
+private struct SwipeableMemoryRowView: View {
+    let item: MemoryItem
+    let isSelected: Bool
+    let isOpen: Bool
+    let onSelect: () -> Void
+    let onOpen: () -> Void
+    let onClose: () -> Void
+    let onDelete: () -> Void
+
+    @GestureState private var dragTranslation: CGFloat = 0
+
+    private let actionWidth: CGFloat = 88
+
+    private var restingOffset: CGFloat {
+        isOpen ? -actionWidth : 0
+    }
+
+    private var displayedOffset: CGFloat {
+        min(0, max(-actionWidth, restingOffset + dragTranslation))
+    }
+
+    var body: some View {
+        ZStack(alignment: .trailing) {
+            deleteButton
+
+            MemoryRowView(item: item, isSelected: isSelected)
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityAction {
+                    onSelect()
+                }
+                .accessibilityAction(named: Text("删除")) {
+                    onDelete()
+                }
+                .offset(x: displayedOffset)
+                .onTapGesture {
+                    if isOpen {
+                        onClose()
+                    } else {
+                        onSelect()
+                    }
+                }
+                .simultaneousGesture(dragGesture)
+        }
+        .animation(.spring(response: 0.22, dampingFraction: 0.86), value: isOpen)
+    }
+
+    private var deleteButton: some View {
+        Button(role: .destructive) {
+            onDelete()
+        } label: {
+            VStack(spacing: 5) {
+                Image(systemName: "trash")
+                    .font(.headline)
+                Text("删除")
+                    .font(.caption.weight(.semibold))
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(width: actionWidth)
+        .frame(maxHeight: .infinity)
+        .background(Color.red.opacity(0.92), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .allowsHitTesting(isOpen)
+        .accessibilityHidden(!isOpen)
+    }
+
+    private var dragGesture: some Gesture {
+        DragGesture(minimumDistance: 8)
+            .updating($dragTranslation) { value, state, _ in
+                guard isHorizontalDrag(value) else { return }
+                state = value.translation.width
+            }
+            .onEnded { value in
+                guard isHorizontalDrag(value) else { return }
+
+                let predictedOffset = min(
+                    0,
+                    max(-actionWidth, restingOffset + value.predictedEndTranslation.width)
+                )
+
+                if predictedOffset < -actionWidth * 0.45 {
+                    onOpen()
+                } else {
+                    onClose()
+                }
+            }
+    }
+
+    private func isHorizontalDrag(_ value: DragGesture.Value) -> Bool {
+        abs(value.translation.width) > abs(value.translation.height)
     }
 }
 
