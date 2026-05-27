@@ -80,18 +80,6 @@
 	<string>用于录制语音问题。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>用于将语音问题转成文字。</string>
-	<key>NSUbiquitousContainers</key>
-	<dict>
-		<key>iCloud.benef1t.MemClip</key>
-		<dict>
-			<key>NSUbiquitousContainerIsDocumentScopePublic</key>
-			<true/>
-			<key>NSUbiquitousContainerName</key>
-			<string>MemClip</string>
-			<key>NSUbiquitousContainerSupportedFolderLevels</key>
-			<string>Any</string>
-		</dict>
-	</dict>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchScreen</key>

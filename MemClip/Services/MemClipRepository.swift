@@ -3,14 +3,14 @@ import UniformTypeIdentifiers
 
 final class MemoryRepository {
     private let fileManager: FileManager
-    private let iCloudSyncService: ICloudDriveSyncService
+    private let cloudKitSyncService: CloudKitSyncService
     private let database: MemorySQLiteStore
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 
     init(fileManager: FileManager = .default) {
         self.fileManager = fileManager
-        self.iCloudSyncService = ICloudDriveSyncService(fileManager: fileManager)
+        self.cloudKitSyncService = CloudKitSyncService(fileManager: fileManager)
         self.database = MemorySQLiteStore(
             storeDirectory: Self.databaseStoreDirectory(fileManager: fileManager),
             fileManager: fileManager
@@ -99,19 +99,19 @@ final class MemoryRepository {
         return MemClipArchiveImportResult(importedIDs: importedIDs, itemCount: importedItems.count)
     }
 
-    func importItemsFromICloud(localItems: [MemoryItem]) async throws -> ICloudImportResult {
-        let result = try await iCloudSyncService.importSnapshot(
+    func importItemsFromCloudKit(localItems: [MemoryItem]) async throws -> CloudKitImportResult {
+        let result = try await cloudKitSyncService.importSnapshot(
             localItems: normalizedTagItems(localItems),
             localStoreDirectory: storeDirectory()
         )
-        return ICloudImportResult(
+        return CloudKitImportResult(
             items: normalizedTagItems(result.items),
             didUpdateLocalStore: result.didUpdateLocalStore
         )
     }
 
-    func exportItemsToICloud(_ items: [MemoryItem]) async throws {
-        try await iCloudSyncService.exportSnapshot(
+    func exportItemsToCloudKit(_ items: [MemoryItem]) async throws {
+        try await cloudKitSyncService.exportSnapshot(
             items: normalizedTagItems(items),
             localStoreDirectory: storeDirectory()
         )

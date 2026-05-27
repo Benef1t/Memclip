@@ -70,12 +70,12 @@ private actor MemoryRepositoryWorker {
         repository.deleteAttachments(for: itemID)
     }
 
-    func importItemsFromICloud(localItems: [MemoryItem]) async throws -> ICloudImportResult {
-        try await MemoryRepository().importItemsFromICloud(localItems: localItems)
+    func importItemsFromCloudKit(localItems: [MemoryItem]) async throws -> CloudKitImportResult {
+        try await MemoryRepository().importItemsFromCloudKit(localItems: localItems)
     }
 
-    func exportItemsToICloud(_ items: [MemoryItem]) async throws {
-        try await MemoryRepository().exportItemsToICloud(items)
+    func exportItemsToCloudKit(_ items: [MemoryItem]) async throws {
+        try await MemoryRepository().exportItemsToCloudKit(items)
     }
 }
 
@@ -85,7 +85,7 @@ final class MemoryStore: ObservableObject {
     @Published var searchText = ""
     @Published var lastQuestion: QAResponse?
     @Published var isProcessing = false
-    @Published private(set) var iCloudSyncStatus: ICloudSyncStatus = .idle
+    @Published private(set) var cloudSyncStatus: CloudSyncStatus = .idle
 
     private let repository = MemoryRepository()
     private let persistence = MemoryRepositoryWorker()
@@ -93,8 +93,8 @@ final class MemoryStore: ObservableObject {
     private let questionAnswering = MemoryQuestionAnswering()
     private let followUpService = MemoryFollowUpService()
     private var activeProcessingTasks = 0
-    private var iCloudSyncTask: Task<Void, Never>?
-    private var iCloudImportTask: Task<Void, Never>?
+    private var cloudKitSyncTask: Task<Void, Never>?
+    private var cloudKitImportTask: Task<Void, Never>?
 
     var filteredItems: [MemoryItem] {
         let result = items
@@ -126,8 +126,8 @@ final class MemoryStore: ObservableObject {
         let localItems = await persistence.loadItems()
         items = localItems
         await ingestPendingShares()
-        if AppConstants.isICloudDriveSyncEnabled {
-            startICloudImport(localItems: items)
+        if AppConstants.isCloudKitSyncEnabled {
+            startCloudKitImport(localItems: items)
         }
     }
 
@@ -138,9 +138,9 @@ final class MemoryStore: ObservableObject {
         return await ingestPendingShares()
     }
 
-    func syncWithICloudDrive() {
-        guard AppConstants.isICloudDriveSyncEnabled else { return }
-        exportItemsToICloud(items, debounce: false)
+    func syncWithCloudKit() {
+        guard AppConstants.isCloudKitSyncEnabled else { return }
+        exportItemsToCloudKit(items, debounce: false)
     }
 
     func exportArchiveDocument() throws -> MemClipArchiveDocument {
@@ -152,7 +152,7 @@ final class MemoryStore: ObservableObject {
     func importArchiveData(_ data: Data) throws -> MemClipArchiveImportResult {
         let result = try repository.importArchiveData(data, mergingWith: items)
         items = repository.loadItems()
-        exportItemsToICloud(items, debounce: false)
+        exportItemsToCloudKit(items, debounce: false)
         return result
     }
 
@@ -418,7 +418,7 @@ final class MemoryStore: ObservableObject {
             await persistence.deleteAttachments(for: item.id)
         }
         persistItems(items)
-        exportItemsToICloud(items, debounce: false)
+        exportItemsToCloudKit(items, debounce: false)
     }
 
     private func process(_ item: MemoryItem) async -> MemoryItem {
@@ -446,7 +446,7 @@ final class MemoryStore: ObservableObject {
         }
         items.sort { $0.updatedAt > $1.updatedAt }
         persistItems(items)
-        exportItemsToICloud(items)
+        exportItemsToCloudKit(items)
     }
 
     private func persistItems(_ snapshot: [MemoryItem]) {
@@ -455,49 +455,49 @@ final class MemoryStore: ObservableObject {
         }
     }
 
-    private func startICloudImport(localItems: [MemoryItem]) {
-        iCloudImportTask?.cancel()
-        iCloudSyncStatus = .syncing
+    private func startCloudKitImport(localItems: [MemoryItem]) {
+        cloudKitImportTask?.cancel()
+        cloudSyncStatus = .syncing
 
-        iCloudImportTask = Task { [weak self] in
+        cloudKitImportTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let result = try await persistence.importItemsFromICloud(localItems: localItems)
+                let result = try await persistence.importItemsFromCloudKit(localItems: localItems)
                 guard !Task.isCancelled else { return }
                 if result.didUpdateLocalStore {
                     let merged = Self.mergedItems(result.items, with: items)
                     items = merged
                     persistItems(merged)
                 }
-                iCloudSyncStatus = .synced(Date())
+                cloudSyncStatus = .synced(Date())
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
-                iCloudSyncStatus = iCloudSyncStatus(from: error)
+                cloudSyncStatus = cloudSyncStatus(from: error)
             }
         }
     }
 
-    private func exportItemsToICloud(_ snapshot: [MemoryItem], debounce: Bool = true) {
-        guard AppConstants.isICloudDriveSyncEnabled else { return }
-        iCloudSyncTask?.cancel()
-        iCloudSyncStatus = .syncing
-        iCloudSyncTask = Task { [weak self] in
+    private func exportItemsToCloudKit(_ snapshot: [MemoryItem], debounce: Bool = true) {
+        guard AppConstants.isCloudKitSyncEnabled else { return }
+        cloudKitSyncTask?.cancel()
+        cloudSyncStatus = .syncing
+        cloudKitSyncTask = Task { [weak self] in
             guard let self else { return }
             do {
                 if debounce {
                     try await Task.sleep(nanoseconds: 500_000_000)
                 }
                 guard !Task.isCancelled else { return }
-                try await persistence.exportItemsToICloud(snapshot)
+                try await persistence.exportItemsToCloudKit(snapshot)
                 guard !Task.isCancelled else { return }
-                iCloudSyncStatus = .synced(Date())
+                cloudSyncStatus = .synced(Date())
             } catch is CancellationError {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
-                iCloudSyncStatus = iCloudSyncStatus(from: error)
+                cloudSyncStatus = cloudSyncStatus(from: error)
             }
         }
     }
@@ -513,8 +513,8 @@ final class MemoryStore: ObservableObject {
         return Array(itemsByID.values).sorted { $0.updatedAt > $1.updatedAt }
     }
 
-    private func iCloudSyncStatus(from error: Error) -> ICloudSyncStatus {
-        if let error = error as? ICloudDriveSyncError {
+    private func cloudSyncStatus(from error: Error) -> CloudSyncStatus {
+        if let error = error as? CloudKitSyncError {
             return .unavailable(error.localizedDescription)
         }
         return .failed(error.localizedDescription)

@@ -3,11 +3,9 @@ import Foundation
 enum AppConstants {
     static let appGroupIdentifier = "group.benef1t.MemClip"
     static let isAppGroupSharingEnabled = true
-    static let isICloudDriveSyncEnabled = true
-    static let iCloudContainerIdentifier = "iCloud.benef1t.MemClip"
-    static let iCloudDocumentsDirectoryName = "Documents"
+    static let isCloudKitSyncEnabled = true
+    static let cloudKitContainerIdentifier = "iCloud.benef1t.MemClip"
     static let storeDirectoryName = "MemClipStore"
-    static let iCloudSnapshotFileName = "memclip-icloud-snapshot.json"
     static let pendingShareDirectoryName = "PendingShares"
     static let attachmentDirectoryName = "Attachments"
 }
@@ -63,7 +61,7 @@ enum MemClipStoragePaths {
     }
 }
 
-enum ICloudSyncStatus: Equatable {
+enum CloudSyncStatus: Equatable {
     case idle
     case syncing
     case synced(Date)
@@ -73,22 +71,22 @@ enum ICloudSyncStatus: Equatable {
     var title: String {
         switch self {
         case .idle:
-            String(localized: "iCloud Drive 等待同步")
+            String(localized: "CloudKit 等待同步")
         case .syncing:
-            String(localized: "正在同步 iCloud Drive")
+            String(localized: "正在同步 CloudKit")
         case .synced:
-            String(localized: "已同步到 iCloud Drive")
+            String(localized: "已同步到 CloudKit")
         case .unavailable:
-            String(localized: "iCloud Drive 不可用")
+            String(localized: "CloudKit 不可用")
         case .failed:
-            String(localized: "iCloud Drive 同步失败")
+            String(localized: "CloudKit 同步失败")
         }
     }
 
     var detail: String {
         switch self {
         case .idle:
-            String(localized: "识别后的记忆会在 iCloud 可用时自动同步。")
+            String(localized: "识别后的记忆会在 CloudKit 可用时自动同步。")
         case .syncing:
             String(localized: "正在同步已识别记忆和本地附件。")
         case let .synced(date):

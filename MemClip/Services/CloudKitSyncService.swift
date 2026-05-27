@@ -1,0 +1,394 @@
+import CloudKit
+import Foundation
+
+struct CloudKitImportResult {
+    var items: [MemoryItem]
+    var didUpdateLocalStore: Bool
+}
+
+enum CloudKitSyncError: LocalizedError {
+    case notSignedIn
+    case restricted
+    case temporarilyUnavailable
+    case accountUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .notSignedIn:
+            String(localized: "当前设备没有登录 iCloud，CloudKit 私有数据库不可用。")
+        case .restricted:
+            String(localized: "系统限制了当前 iCloud 账户的 CloudKit 访问。")
+        case .temporarilyUnavailable:
+            String(localized: "CloudKit 暂时不可用，请稍后重试。")
+        case .accountUnavailable:
+            String(localized: "无法确认当前 iCloud 账户状态。")
+        }
+    }
+}
+
+final class CloudKitSyncService {
+    private enum Schema {
+        static let memoryRecordType = "MemoryItem"
+        static let attachmentRecordType = "MemoryAttachment"
+        static let itemID = "itemID"
+        static let attachmentID = "attachmentID"
+        static let title = "title"
+        static let summary = "summary"
+        static let tags = "tags"
+        static let filename = "filename"
+        static let updatedAt = "updatedAt"
+        static let payload = "payload"
+        static let asset = "asset"
+    }
+
+    private let fileManager: FileManager
+    private let container: CKContainer
+    private let database: CKDatabase
+    private let encoder: JSONEncoder
+    private let decoder: JSONDecoder
+
+    init(fileManager: FileManager = .default, containerIdentifier: String = AppConstants.cloudKitContainerIdentifier) {
+        self.fileManager = fileManager
+        self.container = CKContainer(identifier: containerIdentifier)
+        self.database = container.privateCloudDatabase
+        self.encoder = JSONEncoder()
+        self.decoder = JSONDecoder()
+        encoder.outputFormatting = [.sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        decoder.dateDecodingStrategy = .iso8601
+    }
+
+    func importSnapshot(localItems: [MemoryItem], localStoreDirectory: URL) async throws -> CloudKitImportResult {
+        try await ensureAccountAvailable()
+
+        let remoteItems = try await fetchRemoteItems(localStoreDirectory: localStoreDirectory)
+        let mergedItems = Self.mergedItems(remoteItems, with: localItems)
+        let didUpdateLocalStore = itemVersions(mergedItems) != itemVersions(localItems)
+        let shouldUpdateCloud = itemVersions(mergedItems) != itemVersions(remoteItems)
+
+        if shouldUpdateCloud {
+            try await exportSnapshot(items: mergedItems, localStoreDirectory: localStoreDirectory)
+        }
+
+        return CloudKitImportResult(
+            items: mergedItems.sorted { $0.updatedAt > $1.updatedAt },
+            didUpdateLocalStore: didUpdateLocalStore
+        )
+    }
+
+    func exportSnapshot(items: [MemoryItem], localStoreDirectory: URL) async throws {
+        try await ensureAccountAvailable()
+
+        var temporaryFiles: [URL] = []
+        defer {
+            for url in temporaryFiles {
+                try? fileManager.removeItem(at: url)
+            }
+        }
+
+        let remoteMemoryRecords = try await fetchRecords(
+            recordType: Schema.memoryRecordType,
+            desiredKeys: [Schema.itemID]
+        )
+        let remoteAttachmentRecords = try await fetchRecords(
+            recordType: Schema.attachmentRecordType,
+            desiredKeys: [Schema.itemID, Schema.attachmentID]
+        )
+
+        let itemIDs = Set(items.map(\.id))
+        let attachmentKeys = Set(items.flatMap { item in
+            item.attachments.map { attachmentRecordName(itemID: item.id, attachmentID: $0.id) }
+        })
+        let remoteMemoryRecordsByItemID = Dictionary(
+            uniqueKeysWithValues: remoteMemoryRecords.compactMap { record in
+                itemID(from: record).map { ($0, record) }
+            }
+        )
+        let remoteAttachmentRecordsByName = Dictionary(
+            uniqueKeysWithValues: remoteAttachmentRecords.map { ($0.recordID.recordName, $0) }
+        )
+
+        let recordsToSave = try items.flatMap { item -> [CKRecord] in
+            var records = [
+                try memoryRecord(
+                    for: item,
+                    existingRecord: remoteMemoryRecordsByItemID[item.id],
+                    temporaryFiles: &temporaryFiles
+                )
+            ]
+            records.append(contentsOf: attachmentRecords(for: item, existingRecords: remoteAttachmentRecordsByName))
+            return records
+        }
+
+        let memoryRecordIDsToDelete = remoteMemoryRecords
+            .filter { record in
+                guard let id = itemID(from: record) else { return false }
+                return !itemIDs.contains(id)
+            }
+            .map(\.recordID)
+
+        let attachmentRecordIDsToDelete = remoteAttachmentRecords
+            .filter { !attachmentKeys.contains($0.recordID.recordName) }
+            .map(\.recordID)
+
+        try await modifyRecords(
+            saving: recordsToSave,
+            deleting: memoryRecordIDsToDelete + attachmentRecordIDsToDelete
+        )
+    }
+
+    private func ensureAccountAvailable() async throws {
+        let status = try await container.accountStatus()
+        switch status {
+        case .available:
+            return
+        case .noAccount:
+            throw CloudKitSyncError.notSignedIn
+        case .restricted:
+            throw CloudKitSyncError.restricted
+        case .temporarilyUnavailable:
+            throw CloudKitSyncError.temporarilyUnavailable
+        case .couldNotDetermine:
+            throw CloudKitSyncError.accountUnavailable
+        @unknown default:
+            throw CloudKitSyncError.accountUnavailable
+        }
+    }
+
+    private func fetchRemoteItems(localStoreDirectory: URL) async throws -> [MemoryItem] {
+        let itemRecords = try await fetchRecords(recordType: Schema.memoryRecordType, desiredKeys: nil)
+        guard !itemRecords.isEmpty else { return [] }
+
+        let attachmentRecords = Dictionary(
+            uniqueKeysWithValues: try await fetchRecords(recordType: Schema.attachmentRecordType, desiredKeys: nil)
+                .map { ($0.recordID.recordName, $0) }
+        )
+
+        return try itemRecords.compactMap { record in
+            guard
+                let payloadAsset = record[Schema.payload] as? CKAsset,
+                let payloadURL = payloadAsset.fileURL,
+                var item = try? decoder.decode(MemoryItem.self, from: Data(contentsOf: payloadURL))
+            else {
+                return nil
+            }
+
+            item.attachments = try restoreAttachmentPaths(
+                item.attachments,
+                itemID: item.id,
+                attachmentRecords: attachmentRecords,
+                localStoreDirectory: localStoreDirectory
+            )
+            return item
+        }
+    }
+
+    private func restoreAttachmentPaths(
+        _ attachments: [CaptureAttachment],
+        itemID: UUID,
+        attachmentRecords: [String: CKRecord],
+        localStoreDirectory: URL
+    ) throws -> [CaptureAttachment] {
+        try attachments.map { attachment in
+            var restored = attachment
+            let relativePath = MemClipStoragePaths.attachmentRelativePath(itemID: itemID, filename: attachment.filename)
+            let localURL = localStoreDirectory.appendingPathComponent(relativePath)
+            let recordName = attachmentRecordName(itemID: itemID, attachmentID: attachment.id)
+
+            if let record = attachmentRecords[recordName],
+               let asset = record[Schema.asset] as? CKAsset,
+               let assetURL = asset.fileURL {
+                try ensureDirectory(localURL.deletingLastPathComponent())
+                try replaceItem(at: localURL, with: assetURL)
+                restored.localPath = relativePath
+            } else if fileManager.fileExists(atPath: localURL.path) {
+                restored.localPath = relativePath
+            } else if let existingLocalURL = attachment.localURL,
+                      fileManager.fileExists(atPath: existingLocalURL.path) {
+                try ensureDirectory(localURL.deletingLastPathComponent())
+                try replaceItem(at: localURL, with: existingLocalURL)
+                restored.localPath = relativePath
+            } else {
+                restored.localPath = nil
+            }
+
+            return restored
+        }
+    }
+
+    private func memoryRecord(
+        for item: MemoryItem,
+        existingRecord: CKRecord?,
+        temporaryFiles: inout [URL]
+    ) throws -> CKRecord {
+        let record = existingRecord ?? CKRecord(
+            recordType: Schema.memoryRecordType,
+            recordID: CKRecord.ID(recordName: memoryRecordName(itemID: item.id))
+        )
+        record[Schema.itemID] = item.id.uuidString
+        record[Schema.title] = item.title
+        record[Schema.summary] = item.insight.summary
+        record[Schema.tags] = item.insight.tags.joined(separator: " ")
+        record[Schema.updatedAt] = item.updatedAt as NSDate
+
+        let payloadURL = try temporaryAssetURL(pathExtension: "json")
+        try encoder.encode(item).write(to: payloadURL, options: [.atomic])
+        temporaryFiles.append(payloadURL)
+        record[Schema.payload] = CKAsset(fileURL: payloadURL)
+        return record
+    }
+
+    private func attachmentRecords(for item: MemoryItem, existingRecords: [String: CKRecord]) -> [CKRecord] {
+        item.attachments.compactMap { attachment in
+            guard let localURL = attachment.localURL, fileManager.fileExists(atPath: localURL.path) else {
+                return nil
+            }
+
+            let recordName = attachmentRecordName(itemID: item.id, attachmentID: attachment.id)
+            let record = existingRecords[recordName] ?? CKRecord(
+                recordType: Schema.attachmentRecordType,
+                recordID: CKRecord.ID(recordName: recordName)
+            )
+            record[Schema.itemID] = item.id.uuidString
+            record[Schema.attachmentID] = attachment.id.uuidString
+            record[Schema.filename] = attachment.filename
+            record[Schema.updatedAt] = item.updatedAt as NSDate
+            record[Schema.asset] = CKAsset(fileURL: localURL)
+            return record
+        }
+    }
+
+    private func fetchRecords(recordType: String, desiredKeys: [String]?) async throws -> [CKRecord] {
+        let query = CKQuery(recordType: recordType, predicate: NSPredicate(value: true))
+
+        do {
+            var response = try await database.records(
+                matching: query,
+                inZoneWith: nil,
+                desiredKeys: desiredKeys,
+                resultsLimit: CKQueryOperation.maximumResults
+            )
+            var records = successfulRecords(from: response.matchResults)
+
+            while let cursor = response.queryCursor {
+                response = try await database.records(
+                    continuingMatchFrom: cursor,
+                    desiredKeys: desiredKeys,
+                    resultsLimit: CKQueryOperation.maximumResults
+                )
+                records.append(contentsOf: successfulRecords(from: response.matchResults))
+            }
+
+            return records
+        } catch {
+            if let ckError = error as? CKError,
+               ckError.code == .unknownItem {
+                return []
+            }
+            throw error
+        }
+    }
+
+    private func successfulRecords(
+        from matchResults: [(CKRecord.ID, Result<CKRecord, any Error>)]
+    ) -> [CKRecord] {
+        matchResults.compactMap { _, result in
+            if case let .success(record) = result {
+                return record
+            }
+            return nil
+        }
+    }
+
+    private func modifyRecords(saving recordsToSave: [CKRecord], deleting recordIDsToDelete: [CKRecord.ID]) async throws {
+        guard !recordsToSave.isEmpty || !recordIDsToDelete.isEmpty else { return }
+
+        let saveBatches = recordsToSave.chunked(into: 200)
+        let deleteBatches = recordIDsToDelete.chunked(into: 200)
+        let batchCount = max(saveBatches.count, deleteBatches.count)
+
+        for index in 0..<batchCount {
+            let saving = index < saveBatches.count ? saveBatches[index] : []
+            let deleting = index < deleteBatches.count ? deleteBatches[index] : []
+            guard !saving.isEmpty || !deleting.isEmpty else { continue }
+
+            let result = try await database.modifyRecords(
+                saving: saving,
+                deleting: deleting,
+                savePolicy: .changedKeys,
+                atomically: false
+            )
+
+            if let error = firstError(in: result.saveResults) ?? firstError(in: result.deleteResults) {
+                throw error
+            }
+        }
+    }
+
+    private func firstError<T>(in results: [CKRecord.ID: Result<T, any Error>]) -> (any Error)? {
+        results.values.compactMap { result in
+            if case let .failure(error) = result {
+                return error
+            }
+            return nil
+        }.first
+    }
+
+    private func memoryRecordName(itemID: UUID) -> String {
+        "memory-\(itemID.uuidString)"
+    }
+
+    private func attachmentRecordName(itemID: UUID, attachmentID: UUID) -> String {
+        "attachment-\(itemID.uuidString)-\(attachmentID.uuidString)"
+    }
+
+    private func itemID(from record: CKRecord) -> UUID? {
+        (record[Schema.itemID] as? String).flatMap(UUID.init(uuidString:))
+    }
+
+    private func temporaryAssetURL(pathExtension: String) throws -> URL {
+        let directory = fileManager.temporaryDirectory
+            .appendingPathComponent("MemClipCloudKitAssets", isDirectory: true)
+        try ensureDirectory(directory)
+        return directory
+            .appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension(pathExtension)
+    }
+
+    private func ensureDirectory(_ url: URL) throws {
+        if !fileManager.fileExists(atPath: url.path) {
+            try fileManager.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+    }
+
+    private func replaceItem(at destination: URL, with source: URL) throws {
+        if fileManager.fileExists(atPath: destination.path) {
+            try fileManager.removeItem(at: destination)
+        }
+        try fileManager.copyItem(at: source, to: destination)
+    }
+
+    private func itemVersions(_ items: [MemoryItem]) -> [MemoryItem.ID: Date] {
+        Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.updatedAt) })
+    }
+
+    private static func mergedItems(_ importedItems: [MemoryItem], with currentItems: [MemoryItem]) -> [MemoryItem] {
+        var itemsByID = Dictionary(uniqueKeysWithValues: importedItems.map { ($0.id, $0) })
+        for item in currentItems {
+            if let existing = itemsByID[item.id], existing.updatedAt > item.updatedAt {
+                continue
+            }
+            itemsByID[item.id] = item
+        }
+        return Array(itemsByID.values).sorted { $0.updatedAt > $1.updatedAt }
+    }
+}
+
+private extension Array {
+    func chunked(into size: Int) -> [[Element]] {
+        guard size > 0 else { return [self] }
+        return stride(from: 0, to: count, by: size).map {
+            Array(self[$0..<Swift.min($0 + size, count)])
+        }
+    }
+}

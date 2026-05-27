@@ -58,8 +58,8 @@ struct SettingsView: View {
                     apiTestSection
                 }
 
-                if AppConstants.isICloudDriveSyncEnabled {
-                    iCloudDriveSection
+                if AppConstants.isCloudKitSyncEnabled {
+                    cloudKitSection
                 }
             }
             .navigationTitle("设置")
@@ -98,28 +98,28 @@ struct SettingsView: View {
         } header: {
             Text("App 解锁")
         } footer: {
-            Text("这只保护 App 入口，不会加密已经保存在本机或 iCloud Drive 的记忆文件。")
+            Text("这只保护 App 入口，不会加密已经保存在本机或 CloudKit 的记忆数据。")
         }
     }
 
-    private var iCloudDriveSection: some View {
+    private var cloudKitSection: some View {
         Section {
             HStack(spacing: 12) {
-                Image(systemName: memoryStore.iCloudSyncStatus.systemImage)
+                Image(systemName: memoryStore.cloudSyncStatus.systemImage)
                     .font(.title3)
                     .foregroundStyle(.blue)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(memoryStore.iCloudSyncStatus.title)
+                    Text(memoryStore.cloudSyncStatus.title)
                         .font(.headline)
-                    Text(memoryStore.iCloudSyncStatus.detail)
+                    Text(memoryStore.cloudSyncStatus.detail)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
 
                 Spacer()
 
-                if case .syncing = memoryStore.iCloudSyncStatus {
+                if case .syncing = memoryStore.cloudSyncStatus {
                     ProgressView()
                         .controlSize(.small)
                 }
@@ -127,14 +127,14 @@ struct SettingsView: View {
             .padding(.vertical, 4)
 
             Button {
-                memoryStore.syncWithICloudDrive()
+                memoryStore.syncWithCloudKit()
             } label: {
                 Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
             }
         } header: {
-            Text("iCloud Drive")
+            Text("CloudKit")
         } footer: {
-            Text("已识别的记忆和本地附件会同步到 iCloud Drive 的 MemClip 文件夹。API Key 和自定义 API 设置只保存在本机。")
+            Text("已识别的记忆和本地附件会同步到 CloudKit 私有数据库。API Key 和自定义 API 设置只保存在本机。")
         }
     }
 
