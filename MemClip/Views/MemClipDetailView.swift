@@ -481,10 +481,7 @@ struct MemoryDetailView: View {
             Label("AI 提炼", systemImage: "sparkles")
                 .font(.title3.bold())
 
-            Text(insightText(for: item))
-                .font(.body)
-                .lineSpacing(5)
-                .foregroundStyle(Color.white.opacity(0.86))
+            MarkdownInsightView(markdown: insightText(for: item))
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -773,6 +770,131 @@ struct MemoryDetailView: View {
 
 private struct FollowUpSheetContext: Identifiable, Equatable {
     let id: MemoryItem.ID
+}
+
+private struct MarkdownInsightView: View {
+    let markdown: String
+
+    private var blocks: [MarkdownInsightBlock] {
+        MarkdownInsightBlock.parse(markdown)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
+                blockView(block, isFirst: index == 0)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: MarkdownInsightBlock, isFirst: Bool) -> some View {
+        switch block {
+        case let .heading(level, text):
+            Text(text)
+                .font(headingFont(level: level))
+                .foregroundStyle(Color.white.opacity(0.94))
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, isFirst ? 0 : 10)
+        case let .bullet(text):
+            HStack(alignment: .firstTextBaseline, spacing: 9) {
+                Text("•")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Color.white.opacity(0.66))
+                    .accessibilityHidden(true)
+
+                Text(text)
+                    .font(.body)
+                    .lineSpacing(5)
+                    .foregroundStyle(Color.white.opacity(0.86))
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case let .paragraph(text):
+            Text(text)
+                .font(.body)
+                .lineSpacing(5)
+                .foregroundStyle(Color.white.opacity(0.86))
+                .lineLimit(nil)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func headingFont(level: Int) -> Font {
+        level <= 2 ? .headline.weight(.semibold) : .subheadline.weight(.semibold)
+    }
+}
+
+private enum MarkdownInsightBlock {
+    case heading(level: Int, text: String)
+    case bullet(String)
+    case paragraph(String)
+
+    static func parse(_ markdown: String) -> [MarkdownInsightBlock] {
+        var blocks: [MarkdownInsightBlock] = []
+        var paragraphLines: [String] = []
+
+        func flushParagraph() {
+            let paragraph = paragraphLines
+                .joined(separator: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !paragraph.isEmpty {
+                blocks.append(.paragraph(paragraph))
+            }
+            paragraphLines.removeAll()
+        }
+
+        let lines = markdown
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n")
+
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else {
+                flushParagraph()
+                continue
+            }
+
+            if let heading = parsedHeading(from: line) {
+                flushParagraph()
+                blocks.append(.heading(level: heading.level, text: heading.text))
+                continue
+            }
+
+            if let bullet = parsedBullet(from: line) {
+                flushParagraph()
+                blocks.append(.bullet(bullet))
+                continue
+            }
+
+            paragraphLines.append(line)
+        }
+
+        flushParagraph()
+        return blocks
+    }
+
+    private static func parsedHeading(from line: String) -> (level: Int, text: String)? {
+        let level = line.prefix { $0 == "#" }.count
+        guard (1...6).contains(level) else { return nil }
+
+        let text = String(line.dropFirst(level))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : (level, text)
+    }
+
+    private static func parsedBullet(from line: String) -> String? {
+        guard let first = line.first, ["-", "•", "*", "·"].contains(first) else {
+            return nil
+        }
+
+        let text = String(line.dropFirst())
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
 }
 
 private struct ImageStackCarousel: View {
