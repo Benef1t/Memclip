@@ -1,8 +1,10 @@
 import SwiftUI
 
-struct AISettingsView: View {
+struct SettingsView: View {
     @ObservedObject var settingsStore: AIProviderSettingsStore
     @ObservedObject var memoryStore: MemoryStore
+    @ObservedObject var appSecuritySettingsStore: AppSecuritySettingsStore
+    @ObservedObject var biometricService: BiometricAuthenticationService
     @Environment(\.dismiss) private var dismiss
     @State private var isTestingAPI = false
     @State private var testResult: AIProviderConnectionTestResult?
@@ -13,6 +15,8 @@ struct AISettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                appUnlockSection
+
                 Section("AI Provider") {
                     Picker("API 类型", selection: providerBinding) {
                         ForEach(AIProviderKind.selectableCases) { provider in
@@ -67,8 +71,34 @@ struct AISettingsView: View {
                 }
             }
         }
+        .onAppear {
+            biometricService.refreshAvailability()
+        }
         .onDisappear {
             cancelAPITest()
+        }
+    }
+
+    private var appUnlockSection: some View {
+        Section {
+            Toggle(isOn: biometricUnlockBinding) {
+                Label {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(String(format: String(localized: "打开 MemClip 时需要 %@"), biometricService.availability.biometryName))
+                        Text(biometricService.availability.detailText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    Image(systemName: biometricService.availability.systemImage)
+                        .foregroundStyle(.blue)
+                }
+            }
+            .disabled(!biometricService.availability.canAuthenticate)
+        } header: {
+            Text("App 解锁")
+        } footer: {
+            Text("这只保护 App 入口，不会加密已经保存在本机或 iCloud Drive 的记忆文件。")
         }
     }
 
@@ -151,6 +181,19 @@ struct AISettingsView: View {
             }
         } footer: {
             Text("使用当前 API Key 和模型发送一条极小文本请求。")
+        }
+    }
+
+    private var biometricUnlockBinding: Binding<Bool> {
+        Binding {
+            appSecuritySettingsStore.requiresBiometricUnlock
+        } set: { requiresUnlock in
+            biometricService.refreshAvailability()
+            guard !requiresUnlock || biometricService.availability.canAuthenticate else {
+                appSecuritySettingsStore.requiresBiometricUnlock = false
+                return
+            }
+            appSecuritySettingsStore.requiresBiometricUnlock = requiresUnlock
         }
     }
 

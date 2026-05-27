@@ -49,9 +49,10 @@ final class ICloudDriveSyncService {
         try? fileManager.startDownloadingUbiquitousItem(at: cloudStoreFile)
 
         let cloudModifiedAt = modificationDate(for: cloudStoreFile) ?? .distantPast
-        let localModifiedAt = modificationDate(
-            for: localStoreDirectory.appendingPathComponent(AppConstants.iCloudSnapshotFileName)
-        ) ?? .distantPast
+        let localModifiedAt = max(
+            modificationDate(for: localSnapshotFile(in: localStoreDirectory)) ?? .distantPast,
+            latestItemUpdateDate(in: localItems)
+        )
 
         guard cloudModifiedAt > localModifiedAt else {
             try exportSnapshot(
@@ -69,6 +70,7 @@ final class ICloudDriveSyncService {
             cloudStoreDirectory: cloudStoreDirectory,
             localStoreDirectory: localStoreDirectory
         )
+        try writeSnapshot(restoredItems, to: localSnapshotFile(in: localStoreDirectory))
 
         return ICloudImportResult(
             items: restoredItems.sorted { $0.updatedAt > $1.updatedAt },
@@ -86,8 +88,9 @@ final class ICloudDriveSyncService {
         try copyLocalAttachments(items: items, localStoreDirectory: localStoreDirectory, cloudStoreDirectory: cloudStoreDirectory)
 
         let cloudStoreFile = cloudStoreDirectory.appendingPathComponent(AppConstants.iCloudSnapshotFileName)
-        let data = try encoder.encode(items.sorted { $0.updatedAt > $1.updatedAt })
-        try data.write(to: cloudStoreFile, options: [.atomic])
+        let sortedItems = items.sorted { $0.updatedAt > $1.updatedAt }
+        try writeSnapshot(sortedItems, to: cloudStoreFile)
+        try writeSnapshot(sortedItems, to: localSnapshotFile(in: localStoreDirectory))
     }
 
     private func cloudStoreDirectory() async throws -> URL {
@@ -98,7 +101,11 @@ final class ICloudDriveSyncService {
         let containerURL = await withCheckedContinuation { continuation in
             // Apple recommends avoiding this lookup on the app's main thread.
             DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: FileManager.default.url(forUbiquityContainerIdentifier: nil))
+                continuation.resume(
+                    returning: FileManager.default.url(
+                        forUbiquityContainerIdentifier: AppConstants.iCloudContainerIdentifier
+                    )
+                )
             }
         }
 
@@ -187,6 +194,20 @@ final class ICloudDriveSyncService {
 
     private func modificationDate(for url: URL) -> Date? {
         try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+    }
+
+    private func localSnapshotFile(in localStoreDirectory: URL) -> URL {
+        localStoreDirectory.appendingPathComponent(AppConstants.iCloudSnapshotFileName)
+    }
+
+    private func latestItemUpdateDate(in items: [MemoryItem]) -> Date {
+        items.map(\.updatedAt).max() ?? .distantPast
+    }
+
+    private func writeSnapshot(_ items: [MemoryItem], to url: URL) throws {
+        try ensureDirectory(url.deletingLastPathComponent())
+        let data = try encoder.encode(items.sorted { $0.updatedAt > $1.updatedAt })
+        try data.write(to: url, options: [.atomic])
     }
 
     private func replaceItem(at destination: URL, with source: URL) throws {

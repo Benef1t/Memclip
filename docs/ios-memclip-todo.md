@@ -156,11 +156,11 @@ Status: code retained but disabled until a paid Apple Developer Program team is 
 - Current conflict policy is latest snapshot wins. A future multi-device editing pass should add tombstones and item-level merge metadata if deletion/edit conflicts become common.
 - The feature is currently disabled with `AppConstants.isICloudDriveSyncEnabled = false`, and iCloud entitlements / `NSUbiquitousContainers` are intentionally omitted to keep the app usable with a free Personal Team.
 
-## Personal Team Test Mode
+## URL Share Extension + App Groups
 
-Status: active until a paid Apple Developer Program team is available.
+Status: enabled for the hybrid URL share path. A paid Apple Developer Program team is required for real-device signing with App Groups.
 
-- URL Share Extension source and target are retained, but the main `MemClip` target no longer embeds or depends on the extension while testing with a free Personal Team.
-- App Group entitlements are intentionally omitted from the main app and URL Share Extension entitlements files.
-- Runtime App Group lookup is disabled with `AppConstants.isAppGroupSharingEnabled = false`, so the repository uses the local Application Support fallback.
-- Re-enable URL sharing later by restoring the App Group entitlement, setting `isAppGroupSharingEnabled = true`, and adding the extension back to the main app's embedded app extensions/dependencies.
+- The main `MemClip` target embeds and depends on `MemClipURLShareExtension`.
+- Both the app and URL Share Extension include the `group.benef1t.MemClip` App Group entitlement.
+- Runtime App Group lookup is enabled with `AppConstants.isAppGroupSharingEnabled = true`, so pending URL share payloads are written to and read from the shared container.
+- iCloud Drive sync remains disabled separately with `AppConstants.isICloudDriveSyncEnabled = false`.

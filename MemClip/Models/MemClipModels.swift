@@ -2,8 +2,8 @@ import Foundation
 
 enum AppConstants {
     static let appGroupIdentifier = "group.benef1t.MemClip"
-    static let isAppGroupSharingEnabled = false
-    static let isICloudDriveSyncEnabled = false
+    static let isAppGroupSharingEnabled = true
+    static let isICloudDriveSyncEnabled = true
     static let iCloudContainerIdentifier = "iCloud.benef1t.MemClip"
     static let iCloudDocumentsDirectoryName = "Documents"
     static let storeDirectoryName = "MemClipStore"

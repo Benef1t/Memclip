@@ -6,6 +6,34 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		A1B2C3D42FB100000000000D /* MemClipURLShareExtension.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A1B2C3D42FB1000000000001 /* MemClipURLShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A1B2C3D42FB100000000000F /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 32FDEE792FB0356100C797DC /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A1B2C3D42FB1000000000006;
+			remoteInfo = MemClipURLShareExtension;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A1B2C3D42FB100000000000E /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A1B2C3D42FB100000000000D /* MemClipURLShareExtension.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
 /* Begin PBXFileReference section */
 		32FDEE812FB0356100C797DC /* MemClip.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = MemClip.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1B2C3D42FB1000000000001 /* MemClipURLShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = MemClipURLShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -70,10 +98,12 @@
 				32FDEE7D2FB0356100C797DC /* Sources */,
 				32FDEE7E2FB0356100C797DC /* Frameworks */,
 				32FDEE7F2FB0356100C797DC /* Resources */,
+				A1B2C3D42FB100000000000E /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A1B2C3D42FB1000000000010 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				32FDEE832FB0356100C797DC /* MemClip */,
@@ -116,14 +146,31 @@
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 2650;
 				LastUpgradeCheck = 2650;
-				TargetAttributes = {
-					32FDEE802FB0356100C797DC = {
-						CreatedOnToolsVersion = 26.5;
-					};
-					A1B2C3D42FB1000000000006 = {
-						CreatedOnToolsVersion = 26.5;
+			TargetAttributes = {
+				32FDEE802FB0356100C797DC = {
+					CreatedOnToolsVersion = 26.5;
+					DevelopmentTeam = SJYK7V3SFF;
+					ProvisioningStyle = Automatic;
+					SystemCapabilities = {
+						com.apple.ApplicationGroups.iOS = {
+							enabled = 1;
+						};
+						com.apple.iCloud = {
+							enabled = 1;
+						};
 					};
 				};
+				A1B2C3D42FB1000000000006 = {
+					CreatedOnToolsVersion = 26.5;
+					DevelopmentTeam = SJYK7V3SFF;
+					ProvisioningStyle = Automatic;
+					SystemCapabilities = {
+						com.apple.ApplicationGroups.iOS = {
+							enabled = 1;
+						};
+					};
+				};
+			};
 			};
 			buildConfigurationList = 32FDEE7C2FB0356100C797DC /* Build configuration list for PBXProject "MemClip" */;
 			developmentRegion = en;
@@ -179,6 +226,14 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A1B2C3D42FB1000000000010 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A1B2C3D42FB1000000000006 /* MemClipURLShareExtension */;
+			targetProxy = A1B2C3D42FB100000000000F /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		32FDEE8A2FB0356200C797DC /* Debug */ = {

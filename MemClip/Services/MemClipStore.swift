@@ -8,6 +8,77 @@ struct ImportedPhotoPayload {
     var uniformTypeIdentifier: String?
 }
 
+private struct PhotoAttachmentImportResult {
+    var attachments: [CaptureAttachment]
+    var failureMessages: [String]
+}
+
+private actor MemoryRepositoryWorker {
+    private let repository = MemoryRepository()
+
+    func loadItems() -> [MemoryItem] {
+        repository.loadItems()
+    }
+
+    func saveItems(_ items: [MemoryItem]) {
+        repository.saveItems(items)
+    }
+
+    func copyAttachment(from url: URL, for itemID: UUID, preferredKind: AttachmentKind) throws -> CaptureAttachment {
+        try repository.copyAttachment(from: url, for: itemID, preferredKind: preferredKind)
+    }
+
+    func readTextAttachment(at url: URL) -> String {
+        (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+    }
+
+    func savePhotoAttachments(_ photoPayloads: [ImportedPhotoPayload], for itemID: UUID) -> PhotoAttachmentImportResult {
+        var attachments: [CaptureAttachment] = []
+        var failureMessages: [String] = []
+
+        for photoPayload in photoPayloads {
+            do {
+                let attachment = try repository.saveAttachmentData(
+                    photoPayload.data,
+                    filename: photoPayload.filename,
+                    kind: .image,
+                    for: itemID,
+                    uniformTypeIdentifier: photoPayload.uniformTypeIdentifier
+                )
+                attachments.append(attachment)
+            } catch {
+                failureMessages.append(String(format: String(localized: "照片导入失败：%@"), error.localizedDescription))
+            }
+        }
+
+        return PhotoAttachmentImportResult(attachments: attachments, failureMessages: failureMessages)
+    }
+
+    func loadPendingShares() -> [PendingSharePayload] {
+        repository.loadPendingShares()
+    }
+
+    func importPendingAttachments(_ attachments: [CaptureAttachment], for itemID: UUID) -> [CaptureAttachment] {
+        attachments.map { repository.importPendingAttachment($0, for: itemID) }
+    }
+
+    func deletePendingShare(id: UUID) {
+        repository.deletePendingShare(id: id)
+    }
+
+    func deleteAttachments(for itemID: UUID) {
+        repository.deleteAttachments(for: itemID)
+    }
+
+    func importItemsFromICloud(localItems: [MemoryItem]) async throws -> ICloudImportResult {
+        try await MemoryRepository().importItemsFromICloud(localItems: localItems)
+    }
+
+    func exportItemsToICloud(_ items: [MemoryItem]) async throws {
+        try await MemoryRepository().exportItemsToICloud(items)
+    }
+}
+
 @MainActor
 final class MemoryStore: ObservableObject {
     @Published private(set) var items: [MemoryItem] = []
@@ -17,11 +88,13 @@ final class MemoryStore: ObservableObject {
     @Published private(set) var iCloudSyncStatus: ICloudSyncStatus = .idle
 
     private let repository = MemoryRepository()
+    private let persistence = MemoryRepositoryWorker()
     private let pipeline = MemoryProcessingPipeline()
     private let questionAnswering = MemoryQuestionAnswering()
     private let followUpService = MemoryFollowUpService()
     private var activeProcessingTasks = 0
     private var iCloudSyncTask: Task<Void, Never>?
+    private var iCloudImportTask: Task<Void, Never>?
 
     var filteredItems: [MemoryItem] {
         let result = items
@@ -50,17 +123,18 @@ final class MemoryStore: ObservableObject {
     }
 
     func load() async {
-        let localItems = repository.loadItems()
+        let localItems = await persistence.loadItems()
         items = localItems
-        if AppConstants.isICloudDriveSyncEnabled {
-            await importItemsFromICloud(localItems: localItems)
-        }
         await ingestPendingShares()
+        if AppConstants.isICloudDriveSyncEnabled {
+            startICloudImport(localItems: items)
+        }
     }
 
     @discardableResult
     func reloadAndIngestPendingShares() async -> [MemoryItem.ID] {
-        items = repository.loadItems()
+        let diskItems = await persistence.loadItems()
+        items = Self.mergedItems(diskItems, with: items)
         return await ingestPendingShares()
     }
 
@@ -106,7 +180,7 @@ final class MemoryStore: ObservableObject {
     }
 
     @discardableResult
-    func startImportFiles(_ urls: [URL]) -> [MemoryItem.ID] {
+    func startImportFiles(_ urls: [URL]) async -> [MemoryItem.ID] {
         guard !urls.isEmpty else { return [] }
         var importedIDs: [MemoryItem.ID] = []
 
@@ -131,7 +205,7 @@ final class MemoryStore: ObservableObject {
             )
 
             do {
-                let attachment = try repository.copyAttachment(
+                let attachment = try await persistence.copyAttachment(
                     from: url,
                     for: item.id,
                     preferredKind: attachmentKind(for: url)
@@ -139,7 +213,7 @@ final class MemoryStore: ObservableObject {
                 item.attachments = [attachment]
 
                 if attachment.kind == .text, let localURL = attachment.localURL {
-                    item.rawText = (try? String(contentsOf: localURL, encoding: .utf8)) ?? ""
+                    item.rawText = await persistence.readTextAttachment(at: localURL)
                 }
             } catch {
                 item.status = .failed
@@ -178,47 +252,55 @@ final class MemoryStore: ObservableObject {
     }
 
     func discardPendingShare(id: MemoryItem.ID) {
-        repository.deletePendingShare(id: id)
+        Task { [persistence] in
+            await persistence.deletePendingShare(id: id)
+        }
     }
 
     @discardableResult
-    func startImportPhotos(_ photoPayloads: [ImportedPhotoPayload]) -> [MemoryItem.ID] {
-        guard !photoPayloads.isEmpty else { return [] }
-        var item = MemoryItem(
-            title: photoPayloads.count > 1 ? String(localized: "照片组导入") : String(localized: "照片导入"),
+    func beginPhotoImport(count: Int) -> MemoryItem.ID? {
+        guard count > 0 else { return nil }
+        let item = MemoryItem(
+            title: count > 1 ? String(localized: "照片组导入") : String(localized: "照片导入"),
             sourceKind: .image,
             captureQuality: .originalAttachment,
             status: .awaitingConfirmation
         )
 
-        var importFailures: [String] = []
-        for photoPayload in photoPayloads {
-            do {
-                let attachment = try repository.saveAttachmentData(
-                    photoPayload.data,
-                    filename: photoPayload.filename,
-                    kind: .image,
-                    for: item.id,
-                    uniformTypeIdentifier: photoPayload.uniformTypeIdentifier
-                )
-                item.attachments.append(attachment)
-            } catch {
-                importFailures.append(String(format: String(localized: "照片导入失败：%@"), error.localizedDescription))
-            }
+        upsert(item)
+        return item.id
+    }
+
+    func finishPhotoImport(_ photoPayloads: [ImportedPhotoPayload], for id: MemoryItem.ID) async {
+        let result = await persistence.savePhotoAttachments(photoPayloads, for: id)
+
+        guard var item = item(withID: id) else {
+            await persistence.deleteAttachments(for: id)
+            return
         }
 
-        item.insight.limitations.append(contentsOf: importFailures)
+        guard item.status == .awaitingConfirmation else { return }
+
+        item.attachments.append(contentsOf: result.attachments)
+        item.insight.limitations.append(contentsOf: result.failureMessages)
         if item.attachments.isEmpty {
             item.status = .failed
         }
+        item.updatedAt = Date()
 
         upsert(item)
-        return [item.id]
+    }
+
+    @discardableResult
+    func startImportPhotos(_ photoPayloads: [ImportedPhotoPayload]) async -> [MemoryItem.ID] {
+        guard let id = beginPhotoImport(count: photoPayloads.count) else { return [] }
+        await finishPhotoImport(photoPayloads, for: id)
+        return [id]
     }
 
     @discardableResult
     func ingestPendingShares() async -> [MemoryItem.ID] {
-        let payloads = repository.loadPendingShares()
+        let payloads = await persistence.loadPendingShares()
         guard !payloads.isEmpty else { return [] }
 
         var importedIDs: [MemoryItem.ID] = []
@@ -243,12 +325,12 @@ final class MemoryStore: ObservableObject {
             videoSummaryMode: videoSummaryMode(for: payload.url, preferred: nil)
         )
 
-            item.attachments = payload.attachments.map {
-                repository.importPendingAttachment($0, for: item.id)
-            }
+            item.attachments = await persistence.importPendingAttachments(payload.attachments, for: item.id)
 
             upsert(item)
+            await persistence.saveItems(items)
             importedIDs.append(item.id)
+            await persistence.deletePendingShare(id: payload.id)
         }
 
         return importedIDs
@@ -256,6 +338,7 @@ final class MemoryStore: ObservableObject {
 
     func confirmPendingImport(_ id: MemoryItem.ID, videoSummaryMode: VideoSummaryMode? = nil) {
         guard var item = item(withID: id), item.status == .awaitingConfirmation else { return }
+        guard !isPreparingAttachmentImport(item) else { return }
         if let videoSummaryMode {
             item.videoSummaryMode = videoSummaryMode
         } else if let url = item.sourceURL, VideoTranscriptService.isSupportedVideoURL(url), item.videoSummaryMode == nil {
@@ -265,6 +348,13 @@ final class MemoryStore: ObservableObject {
         item.updatedAt = Date()
         upsert(item)
         queueProcessing(item)
+    }
+
+    private func isPreparingAttachmentImport(_ item: MemoryItem) -> Bool {
+        item.status == .awaitingConfirmation &&
+            (item.sourceKind == .image || item.sourceKind == .screenshot) &&
+            item.attachments.isEmpty &&
+            item.insight.limitations.isEmpty
     }
 
     func cancelPendingImport(_ id: MemoryItem.ID) {
@@ -324,8 +414,10 @@ final class MemoryStore: ObservableObject {
 
     func delete(_ item: MemoryItem) {
         items.removeAll { $0.id == item.id }
-        repository.deleteAttachments(for: item.id)
-        repository.saveItems(items)
+        Task { [persistence] in
+            await persistence.deleteAttachments(for: item.id)
+        }
+        persistItems(items)
         exportItemsToICloud(items, debounce: false)
     }
 
@@ -353,21 +445,37 @@ final class MemoryStore: ObservableObject {
             items.insert(item, at: 0)
         }
         items.sort { $0.updatedAt > $1.updatedAt }
-        repository.saveItems(items)
+        persistItems(items)
         exportItemsToICloud(items)
     }
 
-    private func importItemsFromICloud(localItems: [MemoryItem]) async {
+    private func persistItems(_ snapshot: [MemoryItem]) {
+        Task(priority: .utility) { [persistence] in
+            await persistence.saveItems(snapshot)
+        }
+    }
+
+    private func startICloudImport(localItems: [MemoryItem]) {
+        iCloudImportTask?.cancel()
         iCloudSyncStatus = .syncing
-        do {
-            let result = try await repository.importItemsFromICloud(localItems: localItems)
-            if result.didUpdateLocalStore {
-                items = result.items
-                repository.saveItems(result.items)
+
+        iCloudImportTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let result = try await persistence.importItemsFromICloud(localItems: localItems)
+                guard !Task.isCancelled else { return }
+                if result.didUpdateLocalStore {
+                    let merged = Self.mergedItems(result.items, with: items)
+                    items = merged
+                    persistItems(merged)
+                }
+                iCloudSyncStatus = .synced(Date())
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                iCloudSyncStatus = iCloudSyncStatus(from: error)
             }
-            iCloudSyncStatus = .synced(Date())
-        } catch {
-            iCloudSyncStatus = iCloudSyncStatus(from: error)
         }
     }
 
@@ -382,7 +490,7 @@ final class MemoryStore: ObservableObject {
                     try await Task.sleep(nanoseconds: 500_000_000)
                 }
                 guard !Task.isCancelled else { return }
-                try await repository.exportItemsToICloud(snapshot)
+                try await persistence.exportItemsToICloud(snapshot)
                 guard !Task.isCancelled else { return }
                 iCloudSyncStatus = .synced(Date())
             } catch is CancellationError {
@@ -392,6 +500,17 @@ final class MemoryStore: ObservableObject {
                 iCloudSyncStatus = iCloudSyncStatus(from: error)
             }
         }
+    }
+
+    private static func mergedItems(_ importedItems: [MemoryItem], with currentItems: [MemoryItem]) -> [MemoryItem] {
+        var itemsByID = Dictionary(uniqueKeysWithValues: importedItems.map { ($0.id, $0) })
+        for item in currentItems {
+            if let existing = itemsByID[item.id], existing.updatedAt > item.updatedAt {
+                continue
+            }
+            itemsByID[item.id] = item
+        }
+        return Array(itemsByID.values).sorted { $0.updatedAt > $1.updatedAt }
     }
 
     private func iCloudSyncStatus(from error: Error) -> ICloudSyncStatus {

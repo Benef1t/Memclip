@@ -14,19 +14,25 @@ struct ContentView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @StateObject private var store = MemoryStore()
     @StateObject private var settingsStore = AIProviderSettingsStore()
+    @StateObject private var appSecuritySettingsStore = AppSecuritySettingsStore()
+    @StateObject private var biometricService = BiometricAuthenticationService()
     @ObservedObject private var intentRouter = MemClipIntentRouter.shared
     @State private var selectedItemID: MemoryItem.ID?
     @State private var showingFileImporter = false
     @State private var showingMemoryArchiveImporter = false
     @State private var showingMemoryArchiveExporter = false
     @State private var showingPhotoImporter = false
-    @State private var showingAISettings = false
+    @State private var showingSettings = false
     @State private var showingTagSearch = false
     @State private var memoryArchiveDocument = MemClipArchiveDocument()
     @State private var memoryArchiveFilename = "MemClip-Memories"
     @State private var memoryArchiveMessage: String?
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var pendingImportPresentationID: MemoryItem.ID?
     @State private var didLoadStore = false
+    @State private var isAppUnlocked = false
+    @State private var isAuthenticatingUnlock = false
+    @State private var unlockErrorMessage: String?
 
     var body: some View {
         Group {
@@ -73,20 +79,23 @@ struct ContentView: View {
             maxSelectionCount: 20,
             matching: .images
         )
-        .onChange(of: selectedPhotoItems) { _, newItems in
-            guard !newItems.isEmpty else { return }
+        .onChange(of: showingPhotoImporter) { _, isPresented in
+            guard !isPresented, !selectedPhotoItems.isEmpty else { return }
+            let photoItems = selectedPhotoItems
+            selectedPhotoItems = []
+            guard let importID = store.beginPhotoImport(count: photoItems.count) else { return }
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                guard store.item(withID: importID)?.status == .awaitingConfirmation else { return }
+                presentPendingImport(importID)
+            }
             Task {
-                let payloads = await loadPhotoPayloads(from: newItems)
-                let importedIDs = store.startImportPhotos(payloads)
-                selectedPhotoItems = []
-                if let firstID = importedIDs.first {
-                    selectedItemID = firstID
-                }
+                let payloads = await loadPhotoPayloads(from: photoItems)
+                await store.finishPhotoImport(payloads, for: importID)
             }
         }
         .onChange(of: scenePhase) { _, newPhase in
-            guard newPhase == .active else { return }
-            refreshPendingShares()
+            handleScenePhaseChange(newPhase)
         }
         .onOpenURL { url in
             handleIncomingURL(url)
@@ -94,13 +103,42 @@ struct ContentView: View {
         .onChange(of: intentRouter.pendingURLImport) { _, _ in
             consumePendingIntentURLImport()
         }
+        .onChange(of: appSecuritySettingsStore.requiresBiometricUnlock) { _, requiresUnlock in
+            handleBiometricUnlockSettingChange(requiresUnlock)
+        }
         .task {
+            biometricService.refreshAvailability()
+            if appSecuritySettingsStore.requiresBiometricUnlock {
+                authenticateForUnlock()
+            } else {
+                isAppUnlocked = true
+            }
             await store.load()
             didLoadStore = true
             consumePendingIntentURLImport()
         }
-        .sheet(isPresented: $showingAISettings) {
-            AISettingsView(settingsStore: settingsStore, memoryStore: store)
+        .sheet(isPresented: $showingSettings) {
+            SettingsView(
+                settingsStore: settingsStore,
+                memoryStore: store,
+                appSecuritySettingsStore: appSecuritySettingsStore,
+                biometricService: biometricService
+            )
+        }
+        .fullScreenCover(
+            isPresented: Binding(
+                get: { pendingImportPresentationID != nil },
+                set: { if !$0 { pendingImportPresentationID = nil } }
+            )
+        ) {
+            if let pendingImportPresentationID {
+                MemoryDetailContainerView(
+                    store: store,
+                    itemID: pendingImportPresentationID,
+                    onConfirmPendingImport: { store.confirmPendingImport($0) },
+                    onCancelPendingImport: cancelPendingImport
+                )
+            }
         }
         .alert(
             "记忆归档",
@@ -113,7 +151,22 @@ struct ContentView: View {
         } message: {
             Text(memoryArchiveMessage ?? "")
         }
+        .overlay {
+            if shouldShowAppLock {
+                AppLockView(
+                    availability: biometricService.availability,
+                    isAuthenticating: isAuthenticatingUnlock,
+                    errorMessage: unlockErrorMessage,
+                    onUnlock: authenticateForUnlock
+                )
+                .transition(.opacity)
+            }
+        }
         .preferredColorScheme(.dark)
+    }
+
+    private var shouldShowAppLock: Bool {
+        appSecuritySettingsStore.requiresBiometricUnlock && !isAppUnlocked
     }
 
     private var splitRoot: some View {
@@ -184,9 +237,9 @@ struct ContentView: View {
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button {
-                    showingAISettings = true
+                    showingSettings = true
                 } label: {
-                    Image(systemName: settingsStore.configuration.provider.systemImage)
+                    Image(systemName: "gearshape")
                 }
                 .help("设置")
 
@@ -436,13 +489,95 @@ struct ContentView: View {
         .background(MemoryTheme.background)
     }
 
+    private func handleScenePhaseChange(_ newPhase: ScenePhase) {
+        switch newPhase {
+        case .active:
+            if shouldShowAppLock {
+                authenticateForUnlock()
+            } else {
+                refreshPendingShares()
+            }
+        case .background:
+            lockAppIfNeeded()
+        case .inactive:
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    private func handleBiometricUnlockSettingChange(_ requiresUnlock: Bool) {
+        biometricService.refreshAvailability()
+        isAppUnlocked = true
+        unlockErrorMessage = nil
+
+        if !requiresUnlock {
+            isAuthenticatingUnlock = false
+        }
+    }
+
+    private func lockAppIfNeeded() {
+        guard appSecuritySettingsStore.requiresBiometricUnlock else { return }
+        showingSettings = false
+        showingFileImporter = false
+        showingMemoryArchiveImporter = false
+        showingMemoryArchiveExporter = false
+        showingPhotoImporter = false
+        memoryArchiveMessage = nil
+        isAppUnlocked = false
+        isAuthenticatingUnlock = false
+        unlockErrorMessage = nil
+    }
+
+    private func authenticateForUnlock() {
+        guard appSecuritySettingsStore.requiresBiometricUnlock else {
+            isAppUnlocked = true
+            unlockErrorMessage = nil
+            return
+        }
+
+        guard !isAppUnlocked, !isAuthenticatingUnlock else { return }
+
+        biometricService.refreshAvailability()
+        guard biometricService.availability.canAuthenticate else {
+            unlockErrorMessage = biometricService.availability.detailText
+            return
+        }
+
+        isAuthenticatingUnlock = true
+        unlockErrorMessage = nil
+        let reason = String(
+            format: String(localized: "使用 %@ 解锁 MemClip"),
+            biometricService.availability.biometryName
+        )
+
+        Task { @MainActor in
+            let result = await biometricService.authenticate(reason: reason)
+            isAuthenticatingUnlock = false
+
+            switch result {
+            case .success:
+                guard scenePhase == .active else {
+                    isAppUnlocked = false
+                    return
+                }
+                isAppUnlocked = true
+                unlockErrorMessage = nil
+                refreshPendingShares()
+            case .failure(let message):
+                isAppUnlocked = false
+                unlockErrorMessage = message
+            }
+        }
+    }
+
     private func refreshPendingShares(selecting targetID: MemoryItem.ID? = nil) {
         Task {
             let importedIDs = await store.reloadAndIngestPendingShares()
             if let targetID, store.item(withID: targetID) != nil {
-                selectedItemID = targetID
+                presentPendingImport(targetID)
             } else if let firstID = importedIDs.first {
-                selectedItemID = firstID
+                presentPendingImport(firstID)
             }
         }
     }
@@ -485,20 +620,20 @@ struct ContentView: View {
     }
 
     private func importFiles(_ urls: [URL]) {
-        let importedIDs = store.startImportFiles(urls)
-        if let firstID = importedIDs.first {
-            selectedItemID = firstID
+        Task {
+            let importedIDs = await store.startImportFiles(urls)
+            presentPendingImport(importedIDs.first)
         }
     }
 
     private func importURL(_ url: URL) {
         let importedID = store.startImportURL(url)
-        selectedItemID = importedID
+        presentPendingImport(importedID)
     }
 
     private func importSharedURL(_ url: URL, id: MemoryItem.ID?) {
         let importedID = store.startImportSharedURL(url, id: id, sourceAppName: String(localized: "分享导入"))
-        selectedItemID = importedID
+        presentPendingImport(importedID)
     }
 
     private func consumePendingIntentURLImport() {
@@ -511,6 +646,17 @@ struct ContentView: View {
         if selectedItemID == id {
             selectedItemID = nil
         }
+        if pendingImportPresentationID == id {
+            pendingImportPresentationID = nil
+        }
+    }
+
+    private func presentPendingImport(_ id: MemoryItem.ID?) {
+        guard let id else { return }
+        if horizontalSizeClass != .compact {
+            selectedItemID = id
+        }
+        pendingImportPresentationID = id
     }
 
     private func prepareMemoryArchiveExport() {
@@ -591,6 +737,70 @@ struct ContentView: View {
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         return formatter
     }()
+}
+
+private struct AppLockView: View {
+    let availability: BiometricAuthenticationAvailability
+    let isAuthenticating: Bool
+    let errorMessage: String?
+    let onUnlock: () -> Void
+
+    var body: some View {
+        ZStack {
+            MemoryTheme.background.ignoresSafeArea()
+
+            VStack(spacing: 22) {
+                Spacer()
+
+                Image(systemName: availability.systemImage)
+                    .font(.system(size: 48, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 86, height: 86)
+                    .background(MemoryTheme.surface, in: Circle())
+
+                VStack(spacing: 8) {
+                    Text("解锁 MemClip")
+                        .font(.title2.bold())
+                    Text("解锁后才能查看你的记忆。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal)
+                }
+
+                Button {
+                    onUnlock()
+                } label: {
+                    HStack(spacing: 10) {
+                        if isAuthenticating {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: availability.systemImage)
+                        }
+
+                        Text(isAuthenticating ? "正在请求认证" : String(format: String(localized: "使用 %@ 解锁"), availability.biometryName))
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(isAuthenticating || !availability.canAuthenticate)
+                .padding(.top, 6)
+
+                Spacer()
+            }
+            .padding(28)
+            .frame(maxWidth: 420)
+        }
+    }
 }
 
 private struct MemoryDetailContainerView: View {

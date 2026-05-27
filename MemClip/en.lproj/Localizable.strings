@@ -25,6 +25,27 @@
 "本地 OCR + 规则" = "Local OCR + Rules";
 "ChatGPT 登录" = "ChatGPT Login";
 "自定义" = "Custom";
+"App 解锁" = "App Unlock";
+"Face ID" = "Face ID";
+"Touch ID" = "Touch ID";
+"Optic ID" = "Optic ID";
+"Face ID / Touch ID" = "Face ID / Touch ID";
+"生物识别" = "Biometrics";
+"打开 MemClip 时需要 %@" = "Require %@ when opening MemClip";
+"开启后，MemClip 每次打开或从后台返回时都会先请求系统生物识别。" = "When enabled, MemClip asks for system biometric authentication each time it opens or returns from the background.";
+"这只保护 App 入口，不会加密已经保存在本机或 iCloud Drive 的记忆文件。" = "This only protects the app entry. It does not encrypt memories already stored locally or in iCloud Drive.";
+"解锁 MemClip" = "Unlock MemClip";
+"解锁后才能查看你的记忆。" = "Unlock to view your memories.";
+"使用 %@ 解锁" = "Unlock with %@";
+"使用 %@ 解锁 MemClip" = "Use %@ to unlock MemClip";
+"正在请求认证" = "Authenticating";
+"取消" = "Cancel";
+"此设备没有可用生物识别，无法启用 App 解锁。" = "This device has no available biometrics, so App Unlock cannot be enabled.";
+"请先在系统设置中录入 Face ID 或 Touch ID。" = "Set up Face ID or Touch ID in system settings first.";
+"生物识别已被系统锁定，请先在系统层解锁后重试。" = "Biometrics are locked by the system. Unlock at the system level, then try again.";
+"此设备没有设置密码，无法使用生物识别。" = "This device has no passcode, so biometrics cannot be used.";
+"认证已取消。" = "Authentication was canceled.";
+"认证失败，请重试。" = "Authentication failed. Try again.";
 
 "搜索标签或内容" = "Search tags or content";
 "正在按标签或内容筛选" = "Filtering by tag or content";

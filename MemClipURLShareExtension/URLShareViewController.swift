@@ -5,7 +5,6 @@ final class URLShareViewController: UIViewController {
     private let appGroupIdentifier = "group.benef1t.MemClip"
     private let pendingShareDirectoryName = "PendingShares"
     private var didStart = false
-    private var openURLCompletion: AnyObject?
     private let statusLabel = UILabel()
 
     override func viewDidLoad() {
@@ -179,125 +178,21 @@ final class URLShareViewController: UIViewController {
             return
         }
 
-        if !openWithApplication(url) {
-            openWithExtensionFallback(url)
-        }
-    }
-
-    private func openWithApplication(_ url: URL) -> Bool {
-        guard
-            let applicationClass = NSClassFromString("UIApplication") as? NSObject.Type,
-            let application = sharedApplication(from: applicationClass)
-        else {
-            return false
+        guard let context = extensionContext else {
+            finishWithMessage(NSLocalizedString("无法打开闪记，请稍后重试。", comment: "URL share extension failed to open app"))
+            return
         }
 
-        if openURLWithModernSelector(url, responder: application, completion: { [weak self] success in
-            guard let self else { return }
-
-            self.openURLCompletion = nil
-            if success {
-                self.extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
-            } else {
-                self.openWithExtensionFallback(url)
-            }
-        }) {
-            return true
-        }
-
-        if openURLWithLegacySelector(url, responder: application) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                self?.extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
-            }
-            return true
-        }
-
-        return false
-    }
-
-    private func sharedApplication(from applicationClass: NSObject.Type) -> NSObject? {
-        let selector = NSSelectorFromString("sharedApplication")
-        guard applicationClass.responds(to: selector), let method = applicationClass.method(for: selector) else {
-            return nil
-        }
-
-        typealias SharedApplicationFunction = @convention(c) (AnyClass, Selector) -> AnyObject?
-        let function = unsafeBitCast(method, to: SharedApplicationFunction.self)
-        return function(applicationClass, selector) as? NSObject
-    }
-
-    private func openWithExtensionFallback(_ url: URL) {
-        let context = extensionContext
-        context?.open(url) { [weak self] success in
+        context.open(url) { [weak self] success in
             guard let self else { return }
 
             if success {
-                context?.completeRequest(returningItems: [], completionHandler: nil)
+                context.completeRequest(returningItems: [], completionHandler: nil)
                 return
             }
 
-            context?.completeRequest(returningItems: []) { [self, context] _ in
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    if !self.openURLViaResponderChain(url) {
-                        context?.open(url, completionHandler: nil)
-                    }
-                }
-            }
+            self.finishWithMessage(NSLocalizedString("无法打开闪记，请稍后重试。", comment: "URL share extension failed to open app"))
         }
-    }
-
-    private func openURLViaResponderChain(_ url: URL) -> Bool {
-        var responder: UIResponder? = self
-
-        while let currentResponder = responder {
-            if openURLWithModernSelector(url, responder: currentResponder) {
-                return true
-            }
-
-            if openURLWithLegacySelector(url, responder: currentResponder) {
-                return true
-            }
-
-            responder = currentResponder.next
-        }
-
-        return false
-    }
-
-    private func openURLWithModernSelector(
-        _ url: URL,
-        responder: NSObject,
-        completion: ((Bool) -> Void)? = nil
-    ) -> Bool {
-        let selector = NSSelectorFromString("openURL:options:completionHandler:")
-        guard responder.responds(to: selector), let method = responder.method(for: selector) else {
-            return false
-        }
-
-        let completionObject: AnyObject?
-        if let completion {
-            let block: @convention(block) (Bool) -> Void = { success in
-                DispatchQueue.main.async {
-                    completion(success)
-                }
-            }
-            completionObject = unsafeBitCast(block, to: AnyObject.self)
-            openURLCompletion = completionObject
-        } else {
-            completionObject = nil
-        }
-
-        typealias OpenURLFunction = @convention(c) (AnyObject, Selector, NSURL, NSDictionary, AnyObject?) -> Void
-        let function = unsafeBitCast(method, to: OpenURLFunction.self)
-        function(responder, selector, url as NSURL, NSDictionary(), completionObject)
-        return true
-    }
-
-    private func openURLWithLegacySelector(_ url: URL, responder: NSObject) -> Bool {
-        let selector = NSSelectorFromString("openURL:")
-        guard responder.responds(to: selector) else { return false }
-        responder.perform(selector, with: url)
-        return true
     }
 
     private func finishWithMessage(_ message: String) {

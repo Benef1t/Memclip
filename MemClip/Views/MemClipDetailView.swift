@@ -102,13 +102,18 @@ struct MemoryDetailView: View {
                 Button {
                     onConfirmPendingImport?(item.id)
                 } label: {
-                    Label("开始识别", systemImage: "sparkles")
+                    Label(
+                        isPreparingAttachmentImport(item) ? String(localized: "正在导入") : String(localized: "开始识别"),
+                        systemImage: isPreparingAttachmentImport(item) ? "photo.on.rectangle.angled" : "sparkles"
+                    )
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .frame(height: 52)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.blue)
+                .disabled(isPreparingAttachmentImport(item))
+                .opacity(isPreparingAttachmentImport(item) ? 0.68 : 1)
                 .padding(.horizontal, 34)
 
                 Button {
@@ -641,6 +646,10 @@ struct MemoryDetailView: View {
     }
 
     private func confirmationMessage(for item: MemoryItem) -> String {
+        if isPreparingAttachmentImport(item) {
+            return String(localized: "正在把原图保存到本地，完成后即可开始识别。")
+        }
+
         if item.videoSummaryMode != nil {
             return String(localized: "已接收到视频链接。当前只支持有字幕视频；确认后会按字幕时间轴切块并生成总结。")
         }
@@ -666,6 +675,10 @@ struct MemoryDetailView: View {
     }
 
     private func confirmationTitle(for item: MemoryItem) -> String {
+        if isPreparingAttachmentImport(item) {
+            return String(localized: "正在导入图片")
+        }
+
         if item.displayableImageAttachments.count > 1 {
             return String(localized: "识别这组图片？")
         }
@@ -679,6 +692,13 @@ struct MemoryDetailView: View {
         }
 
         return String(localized: "识别此导入？")
+    }
+
+    private func isPreparingAttachmentImport(_ item: MemoryItem) -> Bool {
+        item.status == .awaitingConfirmation &&
+            (item.sourceKind == .image || item.sourceKind == .screenshot) &&
+            item.attachments.isEmpty &&
+            item.insight.limitations.isEmpty
     }
 
     private func sourceLabel(for item: MemoryItem) -> String {
