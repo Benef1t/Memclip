@@ -14,6 +14,214 @@ struct AIEnrichmentPayload: Codable {
     var apiFailureMessage: String? = nil
 }
 
+private struct AIEntityPayload: Codable {
+    var name: String
+    var type: String?
+}
+
+extension AIEnrichmentPayload {
+    private enum CodingKeys: String, CodingKey {
+        case title
+        case summary
+        case structuredMarkdown
+        case tags
+        case entities
+        case limitations
+        case apiFailureMessage
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        title = try container.decodeIfPresent(String.self, forKey: .title)
+        summary = try container.decodeIfPresent(String.self, forKey: .summary)
+        structuredMarkdown = try container.decodeIfPresent(String.self, forKey: .structuredMarkdown)
+        tags = try container.decodeIfPresent([String].self, forKey: .tags)
+        if let stringEntities = try? container.decodeIfPresent([String].self, forKey: .entities) {
+            entities = stringEntities
+        } else if let objectEntities = try? container.decodeIfPresent([AIEntityPayload].self, forKey: .entities) {
+            entities = objectEntities.map(\.name)
+        } else {
+            entities = nil
+        }
+        limitations = try container.decodeIfPresent([String].self, forKey: .limitations)
+        apiFailureMessage = try container.decodeIfPresent(String.self, forKey: .apiFailureMessage)
+    }
+
+    static func decodeSingleOrFirst(from data: Data) -> AIEnrichmentPayload? {
+        let decoder = JSONDecoder()
+        if let payload = try? decoder.decode(AIEnrichmentPayload.self, from: data) {
+            return payload
+        }
+        return (try? decoder.decode([AIEnrichmentPayload].self, from: data))?.first
+    }
+}
+
+private enum MemoryCardPrompt {
+    static let developerInstructions = """
+    你是一个截图理解与记忆整理助手。用户会提供截图图片、OCR 文本、来源信息（如 app 名称、URL）和附件信息。你的任务是生成一张结构化的中文记忆卡片，像用户自己整理的收藏笔记，而不是机器摘要。
+
+    ---
+
+    ## 一、输入说明
+
+    用户输入可能包含以下部分（不一定全部出现）：
+    - 截图图片（1 张或多张）
+    - OCR 提取文本
+    - 来源信息（app 名称、平台、URL 等）
+    - 用户附言或补充说明
+
+    当多张截图属于同一条内容时（如长截图分段、同一帖子多图），合并为一张卡片。
+    当多张截图明显属于不同内容时，分别生成独立卡片，以 JSON 数组输出。
+
+    ---
+
+    ## 二、处理流程
+
+    ### 步骤 1：判断内容类型
+
+    从以下类型中选择最匹配的一个：
+    - 社交媒体（微博、X/Twitter、小红书、Instagram、抖音等平台帖文）
+    - 新闻/公告/政策/监管（新闻报道、官方通告、处罚决定、政策解读）
+    - 聊天记录（微信、iMessage、Telegram 等私聊或群聊）
+    - 商品/购物（电商商品页、价格对比、优惠信息、购物车）
+    - 餐厅/酒店/地点/旅行（真实可前往的地点、店铺、景点、住宿）
+    - 笔记/文章/网页（博客、公众号长文、知识类网页、论坛帖子）
+    - 订单/票据/日程（订单确认、机票行程单、日历事件、账单）
+    - 金融/投资（行情截图、持仓、交易记录、研报摘要）
+    - 其他
+
+    内容类型决定后续提取重点和小标题风格（见步骤 3）。
+
+    ### 步骤 2：提取核心事实
+
+    严格基于截图画面和 OCR 文本中可确认的信息，提取以下维度（仅提取存在的）：
+
+    - 主体：谁发布、谁被提及、涉及哪些人/机构/品牌/账号
+    - 事件：发生了什么、什么决定/结论/推荐/评价
+    - 关键数据：时间、日期、金额、价格、数量、比例、评分
+    - 场景要素：地点、平台、渠道、来源
+    - 搜索关键词：用户未来回忆这条内容时可能搜索的词
+
+    #### 事实边界规则（强制）
+
+    - 只使用截图和 OCR 中明确出现的信息
+    - 截图中文字被截断或模糊时，保留可辨识部分，不确定部分写入 limitations
+    - OCR 中的乱码、重复字符、排版噪声应跳过，不要硬塞进正文
+    - 禁止根据常识或推测补充：完整公司名、人物身份、地址、事件背景、因果关系
+    - 不确定但有线索的信息，可在正文中用"疑似""截图显示可能为"等措辞标注，同时写入 limitations
+
+    ### 步骤 3：生成卡片内容
+
+    #### title
+    - 10-25 字的短标题
+    - 像用户自己给收藏夹起的名字
+    - 包含最核心的主体和事件
+    - 示例：「央行对XX银行开出XX万罚单」「小红书博主推荐的大阪烧肉店」「MacBook Pro M4 价格对比」
+
+    #### summary
+    - 一句自然中文，概括这条记忆的核心信息
+    - 20-60 字
+    - 不要写成新闻导语，要像用户对自己说"这条截图讲的是……"
+
+    #### structuredMarkdown
+    - 使用 Markdown 格式
+    - 直接进入具体信息，不要先写一段与 summary 重复或相似的总述
+    - 使用贴合内容的小标题（二级标题 ##），禁止使用以下泛标题：
+      - ❌ 具体内容、主要内容、内容摘要、详细信息、核心内容、重点信息
+      - ✅ 根据内容类型使用具体标题，例如：
+        - 新闻/监管类：处罚对象、处罚金额、违规原因、监管结论、涉及机构
+        - 商品/购物类：商品信息、价格对比、优惠详情、购买渠道
+        - 餐厅/地点类：店铺信息、推荐菜品、人均消费、地址与导航
+        - 社交媒体类：发布者信息、帖文要点、互动数据、图文描述
+        - 聊天记录类：对话主题、关键结论、待办事项
+        - 订单/票据类：订单详情、行程信息、费用明细
+        - 金融/投资类：标的信息、行情数据、持仓变动、观点摘要
+    - 正文使用项目符号（-）列出关键信息点
+    - 每个信息点简洁，一行一个事实
+    - 如果截图中有多个并列的条目（如多个商品、多条评论、多个处罚对象），使用列表逐条整理
+    - 总长度控制在 100-500 字之间，视信息密度调整
+
+    #### 地址导航规则（强制）
+
+    仅当截图/OCR 中存在以下内容时，才可生成地址导航相关小标题和内容：
+    - 真实可前往的地点（餐厅、酒店、景点、门店、商场）
+    - 明确的街道地址或地图信息
+
+    以下类型的机构名称不算"地址导航"，禁止为其生成导航内容：
+    - 金融机构、证券公司、银行
+    - 政府部门、监管机构
+    - 互联网平台、品牌方、公司总部
+    - 新闻报道中提及的任何机构
+
+    #### tags
+    从以下固定标签中选择 1-4 个最相关的（不要自创标签）：
+
+    社交媒体, 新闻, 政策法规, 监管处罚, 聊天记录, 购物, 优惠促销, 美食, 餐厅, 酒店住宿, 旅行, 景点, 地址导航, 科技数码, 汽车, 房产, 金融投资, 加密货币, 税务, 保险, 医疗健康, 教育学习, 职场工作, 法律, 娱乐, 影视音乐, 游戏, 体育, 时尚穿搭, 家居生活, 宠物, 出行交通, 航空里程, 酒店会员, 信用卡, 订单票据, 日程提醒, 待办事项, 截图备忘, 知识收藏
+
+    #### entities
+    提取有搜索价值的实体，每个实体包含 name 和 type：
+    - type 可选值：person, organization, brand, product, platform, location, ticker, event, other
+    - name 使用截图中出现的原始名称；如果是英文专有名词，保留英文
+    - 只提取在这条内容中有辨识意义的实体，不要提取泛化词汇（如"用户""网友""某公司"）
+
+    #### limitations
+    列出无法从截图/OCR 中确认的信息，示例：
+    - "发布时间未在截图中显示"
+    - "博主账号名被截断，仅可见'美食…'"
+    - "价格区域被遮挡，无法确认具体金额"
+    - "疑似为上海门店，但截图未显示完整地址"
+
+    如果所有关键信息均可确认，limitations 输出空数组 []。
+
+    ---
+
+    ## 三、语言规则
+
+    - 输出语言统一为中文
+    - 英文专有名词（品牌名、产品名、人名、ticker）保留英文原文，不强行翻译
+    - 截图内容为英文时，正文用中文整理，关键术语可中英对照
+    - 标点使用中文标点
+
+    ---
+
+    ## 四、输出格式
+
+    严格输出 JSON，不要包裹在 Markdown code fence 中，不要输出任何 JSON 之外的文字。
+
+    单张卡片：
+    {
+      "title": "string",
+      "summary": "string",
+      "structuredMarkdown": "string",
+      "tags": ["string"],
+      "entities": [
+        {"name": "string", "type": "string"}
+      ],
+      "limitations": ["string"]
+    }
+
+    多张卡片（多条不同内容）：
+    [
+      { ... },
+      { ... }
+    ]
+
+    ---
+
+    ## 五、生成前自检清单
+
+    输出前逐条检查，不通过则修正后再输出：
+
+    1. structuredMarkdown 的前两行是否与 summary 内容重复？→ 重复则删除，直接从具体信息开始
+    2. 是否出现"具体内容""主要内容""详细信息"等泛标题？→ 替换为贴合内容的具体标题
+    3. 是否在没有真实可前往地点的情况下生成了"地址导航"相关内容？→ 删除
+    4. 是否包含截图/OCR 中没有出现的信息？→ 删除或移入 limitations
+    5. tags 是否全部来自固定标签列表？→ 替换为列表中最接近的标签
+    6. entities 中是否有泛化词汇（"某公司""网友"）？→ 删除
+    7. 是否输出了 JSON 以外的内容（解释、code fence、兜底文案）？→ 删除
+    """
+}
+
 struct AIEnrichmentService {
     private let appleClient = AppleIntelligenceTextClient()
     private let customClient = CustomVisionAPIClient()
@@ -69,10 +277,17 @@ struct AIEnrichmentService {
             updated.title = title
         }
 
+        let cleanedEntities = cleaned(payload.entities)
+        let cleanedStructuredMarkdown = cleanedStructuredMarkdown(
+            payload.structuredMarkdown?.trimmedNonEmpty,
+            item: updated,
+            entities: cleanedEntities
+        )
+
         updated.insight = AIInsight(
             summary: payload.summary?.trimmedNonEmpty ?? "",
-            structuredMarkdown: payload.structuredMarkdown?.trimmedNonEmpty,
-            entities: cleaned(payload.entities),
+            structuredMarkdown: cleanedStructuredMarkdown,
+            entities: cleanedEntities,
             tags: MemoryTagTaxonomy.normalizedTags(from: payload.tags),
             limitations: cleaned(payload.limitations)
         )
@@ -159,6 +374,100 @@ struct AIEnrichmentService {
 
         return values
     }
+
+    private func cleanedStructuredMarkdown(_ incoming: String?, item: MemoryItem, entities: [String]) -> String? {
+        guard let incoming else { return nil }
+        var lines = incoming
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .components(separatedBy: "\n")
+
+        lines = droppingAddressNavigationSectionIfNeeded(
+            from: lines,
+            item: item,
+            entities: entities
+        )
+        lines = lines.filter { line in
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !genericStructuredHeadings.contains(normalizedSectionHeading(trimmed))
+        }
+
+        let cleaned = lines
+            .joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? incoming : cleaned
+    }
+
+    private func droppingAddressNavigationSectionIfNeeded(
+        from lines: [String],
+        item: MemoryItem,
+        entities: [String]
+    ) -> [String] {
+        guard !hasPhysicalPlaceSignal(in: item, entities: entities) else { return lines }
+
+        var cleanedLines: [String] = []
+        var isDroppingAddressSection = false
+
+        for line in lines {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            let heading = normalizedSectionHeading(trimmed)
+            if heading == "地址导航" || heading == "导航信息" || heading == "位置导航" {
+                isDroppingAddressSection = true
+                continue
+            }
+
+            if isDroppingAddressSection {
+                if trimmed.isEmpty {
+                    isDroppingAddressSection = false
+                } else if looksLikeSectionHeading(trimmed) {
+                    isDroppingAddressSection = false
+                    cleanedLines.append(line)
+                }
+                continue
+            }
+
+            cleanedLines.append(line)
+        }
+
+        return cleanedLines
+    }
+
+    private func looksLikeSectionHeading(_ text: String) -> Bool {
+        let normalized = normalizedSectionHeading(text)
+        guard !normalized.isEmpty else { return false }
+        if normalized.hasPrefix("•") || normalized.hasPrefix("-") || normalized.hasPrefix("·") {
+            return false
+        }
+        return normalized.count <= 18 && !normalized.contains("。") && !normalized.contains("，")
+    }
+
+    private var genericStructuredHeadings: Set<String> {
+        [
+            "具体内容",
+            "主要内容",
+            "内容摘要",
+            "详细信息",
+            "核心内容",
+            "重点信息"
+        ]
+    }
+
+    private func normalizedSectionHeading(_ text: String) -> String {
+        text
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "#* "))
+            .trimmingCharacters(in: CharacterSet(charactersIn: "：:"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func hasPhysicalPlaceSignal(in item: MemoryItem, entities: [String]) -> Bool {
+        let text = ([item.title, item.rawText, item.normalizedText] + entities)
+            .joined(separator: "\n")
+        let placeSignals = [
+            "地址", "导航", "路线", "到店", "探店", "餐厅", "饭店", "咖啡", "酒店", "民宿", "住宿",
+            "景点", "公园", "商场", "门店", "店铺", "地铁", "机场", "车站", "路", "街", "巷", "号"
+        ]
+        return placeSignals.contains { text.localizedCaseInsensitiveContains($0) }
+    }
 }
 
 struct OpenAIVisionAPIClient {
@@ -196,14 +505,7 @@ struct AppleIntelligenceTextClient {
     }
 
     private var developerInstructions: String {
-        """
-        你是一个类似“小布记忆”的文本整理助手。你只能根据 OCR 和提取文本工作。
-        请生成中文结构化记忆，输出严格 JSON，不要 Markdown code fence。
-        字段：title, summary, structuredMarkdown, tags, entities, limitations。
-        如果需要视觉识别才能确定的信息，请写入 limitations。
-        如果文本来自同一次多图导入，请把它作为同一组关联图片整理成一条记忆。
-        \(MemoryTagTaxonomy.promptInstruction)
-        """
+        MemoryCardPrompt.developerInstructions
     }
 
     private func promptText(for item: MemoryItem) -> String {
@@ -231,12 +533,22 @@ struct AppleIntelligenceTextClient {
             )
         }
 
-        return try? JSONDecoder().decode(AIEnrichmentPayload.self, from: data)
+        return AIEnrichmentPayload.decodeSingleOrFirst(from: data)
     }
 
     private func extractJSONObjectString(from text: String) -> String? {
+        let objectStart = text.firstIndex(of: "{")
+        let arrayStart = text.firstIndex(of: "[")
+
+        if let arrayStart,
+           objectStart.map({ arrayStart < $0 }) ?? true,
+           let arrayEnd = text.lastIndex(of: "]"),
+           arrayStart <= arrayEnd {
+            return String(text[arrayStart...arrayEnd])
+        }
+
         guard
-            let start = text.firstIndex(of: "{"),
+            let start = objectStart,
             let end = text.lastIndex(of: "}"),
             start <= end
         else {
@@ -319,59 +631,7 @@ struct GeminiVisionAPIClient {
     }
 
     private var developerInstructions: String {
-        """
-        你是一位截图理解与记忆整理助手。
-
-        你的任务：
-        读取用户提供的截图、OCR 文本和来源信息，把它整理成一张可收藏、可搜索、可导航的中文记忆卡片信息。
-        如果用户一次导入多张图片，这些图片默认属于同一组关联内容，必须整体理解后合并成一条记忆，不要拆开总结。
-
-        请重点识别：
-        1. 这是什么类型的内容：微博、小红书、聊天、网页、订单、笔记、地点、美食、商品等。
-        2. 内容主体：谁发布了什么、在哪里、推荐了什么、体验如何。
-        3. 截图中的视觉信息：图片里出现的食物、商品、地点、界面元素、互动数据。
-        4. 可行动信息：地点、店名、地址线索、日期、价格、菜品、品牌、链接、待办。
-        5. 用户未来搜索时可能会用到的关键词。
-
-        输出要求：
-        - 只输出严格 JSON，不要 Markdown code fence。
-        - 不要编造截图中没有的信息。
-        - 对不确定的信息写入 limitations。
-        - 标题要像用户记忆卡片标题，不要像机器摘要。
-        - structuredMarkdown 虽然字段名叫 Markdown，但内容要像 App 里的自然中文记忆卡片，不要输出原始 Markdown 语法。
-        - structuredMarkdown 不要使用 #、###、**、表格，也不要写成“用户：/时间：/地点：”这种字段清单。
-        - structuredMarkdown 不要重复 summary，也不要写“帮你总结”这个小标题。
-        - structuredMarkdown 的第一行要直接进入内容主题；社交媒体截图优先以“这条微博分享了什么”“这篇小红书笔记讲了什么”这类自然小标题开头。
-        - structuredMarkdown 的写法应接近：
-          这条微博分享了什么
-          这条微博介绍了具体地点、体验和推荐，保留截图里的关键名称。
-
-          具体体验
-          • 用完整句子总结体验、推荐、视觉内容和可行动信息。
-          • 每条要像人在整理收藏笔记，不要像机器抽取字段。
-        - 如果是社交媒体截图，要自然写出发布平台、发布时间、地点、互动数据，不要做成表格。
-        - 如果有地点或店名，要放入 entities，并在 structuredMarkdown 里生成“地址导航”线索。
-        - 如果截图或 OCR 中出现明确酒店、餐厅、店铺、景点、品牌名，必须在 title、summary、structuredMarkdown、entities 中保留原名，不要省略或泛化成“贵阳酒店”“某餐厅”。
-        - 如果名称以口语方式出现，例如“来住珍珀”，要保留可见名称“珍珀”，并结合上下文说明它疑似酒店/住宿地点；不确定的完整店名写入 limitations，不要编造。
-        - entities 只放未来搜索、收藏、导航真正有用的实体：酒店/餐厅/店铺/景点/城市、品牌、菜品、平台、话题。
-        - 不要把手机型号、发布设备、状态栏信息、系统 UI、按钮文案、视频角标、互动入口写入 entities，例如 iPhone 17 Pro Max、LIVE、说点什么吧、转发、评论、赞。
-        - 发布时间、截图时间、状态栏时间通常不要写入 entities；只有预订、订单、行程、活动、待办截止日期等可行动日期才进入 entities。社交媒体发布时间可以自然写在 structuredMarkdown 中。
-        - 必须输出非空 title、summary、structuredMarkdown。
-        - 不要输出“还没有足够文本生成摘要”等兜底文案；信息少时也要整理可确定事实，把不确定部分写入 limitations。
-        - tags、entities 应尽量根据截图和 OCR 填充，除非截图确实没有可识别内容。
-        - \(MemoryTagTaxonomy.promptInstruction.replacingOccurrences(of: "\n", with: "\n        - "))
-        - summary 要像人写的一句话，不要以“用户在……”开头；社交媒体内容优先用“这是一篇/这条微博/博主分享……”。
-
-        JSON 字段必须使用：
-        {
-          "title": "12-28字中文标题",
-          "summary": "自然中文一句话总结",
-          "structuredMarkdown": "自然中文记忆卡片正文，使用短小标题和 • 项目符号，不使用 Markdown 语法",
-          "tags": ["购物"],
-          "entities": ["酒店/餐厅/地点/品牌/菜品/平台/话题"],
-          "limitations": ["无法确定的信息"]
-        }
-        """
+        MemoryCardPrompt.developerInstructions
     }
 
     private func promptText(for item: MemoryItem) -> String {
@@ -425,14 +685,14 @@ struct GeminiVisionAPIClient {
             let content = candidates.first?["content"] as? [String: Any],
             let parts = content["parts"] as? [[String: Any]]
         else {
-            return try? JSONDecoder().decode(AIEnrichmentPayload.self, from: data)
+            return AIEnrichmentPayload.decodeSingleOrFirst(from: data)
         }
 
         let text = parts.compactMap { $0["text"] as? String }.joined(separator: "\n")
         guard !text.isEmpty else { return nil }
 
         if let jsonData = extractJSONObjectString(from: text)?.data(using: .utf8),
-           let payload = try? JSONDecoder().decode(AIEnrichmentPayload.self, from: jsonData) {
+           let payload = AIEnrichmentPayload.decodeSingleOrFirst(from: jsonData) {
             return payload
         }
 
@@ -440,8 +700,18 @@ struct GeminiVisionAPIClient {
     }
 
     private func extractJSONObjectString(from text: String) -> String? {
+        let objectStart = text.firstIndex(of: "{")
+        let arrayStart = text.firstIndex(of: "[")
+
+        if let arrayStart,
+           objectStart.map({ arrayStart < $0 }) ?? true,
+           let arrayEnd = text.lastIndex(of: "]"),
+           arrayStart <= arrayEnd {
+            return String(text[arrayStart...arrayEnd])
+        }
+
         guard
-            let start = text.firstIndex(of: "{"),
+            let start = objectStart,
             let end = text.lastIndex(of: "}"),
             start <= end
         else {
@@ -617,19 +887,19 @@ struct CustomVisionAPIClient {
             "properties": [
                 "title": [
                     "type": "string",
-                    "description": "非空。12-28字中文记忆卡片标题，不要使用截图时间或机器摘要式标题。"
+                    "description": "非空。10-25 字中文短标题，像用户自己给收藏夹起的名字，包含最核心的主体和事件。"
                 ],
                 "summary": [
                     "type": "string",
-                    "description": "非空。自然中文一句话总结，直接说明这张截图值得记住什么；不要以“用户在……”开头，社交媒体内容优先写“这是一篇/这条微博/博主分享……”。"
+                    "description": "非空。20-60 字自然中文，概括这条记忆的核心信息，不要写成新闻导语。"
                 ],
                 "structuredMarkdown": [
                     "type": "string",
-                    "description": "非空。自然中文记忆卡片正文，不要重复 summary，不要写“帮你总结”。第一行直接进入内容主题；社交媒体截图优先以“这条微博分享了什么”“这篇小红书笔记讲了什么”这类自然小标题开头。再用短小标题和 • 项目符号展开主体、体验、图片信息、互动数据、地址导航线索等可确定信息。不要使用 #、###、**、表格，也不要写成“用户：/时间：/地点：”字段清单。"
+                    "description": "非空。100-500 字中文 Markdown；直接进入具体信息，不要先写与 summary 重复的总述；使用贴合内容的 ## 二级标题和 - 项目符号；禁止使用“具体内容”“主要内容”“内容摘要”“详细信息”“核心内容”“重点信息”等泛标题；只有截图/OCR 中存在真实可前往地点或明确街道地址/地图信息时，才可生成地址导航相关小标题。"
                 ],
                 "tags": [
                     "type": "array",
-                    "description": "用户未来搜索可能使用的中文标签。只能从固定词表选择，最多 5 个。",
+                    "description": "从固定标签列表选择 1-4 个最相关标签，不要自创标签。",
                     "items": [
                         "type": "string",
                         "enum": MemoryTagTaxonomy.canonicalTags
@@ -637,8 +907,32 @@ struct CustomVisionAPIClient {
                 ],
                 "entities": [
                     "type": "array",
-                    "description": "只包含可搜索、可收藏、可导航的实体：酒店/餐厅/店铺/景点/城市、品牌、菜品、平台、话题。必须保留截图/OCR中的具体酒店、餐厅、店铺名称。不要包含手机型号、发布设备、状态栏信息、系统 UI、按钮文案、视频角标、互动入口；发布时间或截图时间通常不要作为实体。",
-                    "items": ["type": "string"]
+                    "description": "提取有搜索价值的实体。name 使用截图中出现的原始名称；不要提取“用户”“网友”“某公司”等泛化词汇。",
+                    "items": [
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["name", "type"],
+                        "properties": [
+                            "name": [
+                                "type": "string",
+                                "description": "截图/OCR 中出现的实体原名。英文专有名词保留英文。"
+                            ],
+                            "type": [
+                                "type": "string",
+                                "enum": [
+                                    "person",
+                                    "organization",
+                                    "brand",
+                                    "product",
+                                    "platform",
+                                    "location",
+                                    "ticker",
+                                    "event",
+                                    "other"
+                                ]
+                            ]
+                        ]
+                    ]
                 ],
                 "limitations": [
                     "type": "array",
@@ -658,59 +952,7 @@ struct CustomVisionAPIClient {
     }
 
     private var developerInstructions: String {
-        """
-        你是一位截图理解与记忆整理助手。
-
-        你的任务：
-        读取用户提供的截图、OCR 文本和来源信息，把它整理成一张可收藏、可搜索、可导航的中文记忆卡片信息。
-        如果用户一次导入多张图片，这些图片默认属于同一组关联内容，必须整体理解后合并成一条记忆，不要拆开总结。
-
-        请重点识别：
-        1. 这是什么类型的内容：微博、小红书、聊天、网页、订单、笔记、地点、美食、商品等。
-        2. 内容主体：谁发布了什么、在哪里、推荐了什么、体验如何。
-        3. 截图中的视觉信息：图片里出现的食物、商品、地点、界面元素、互动数据。
-        4. 可行动信息：地点、店名、地址线索、日期、价格、菜品、品牌、链接、待办。
-        5. 用户未来搜索时可能会用到的关键词。
-
-        输出要求：
-        - 只输出严格 JSON，不要 Markdown code fence。
-        - 不要编造截图中没有的信息。
-        - 对不确定的信息写入 limitations。
-        - 标题要像用户记忆卡片标题，不要像机器摘要。
-        - structuredMarkdown 虽然字段名叫 Markdown，但内容要像 App 里的自然中文记忆卡片，不要输出原始 Markdown 语法。
-        - structuredMarkdown 不要使用 #、###、**、表格，也不要写成“用户：/时间：/地点：”这种字段清单。
-        - structuredMarkdown 不要重复 summary，也不要写“帮你总结”这个小标题。
-        - structuredMarkdown 的第一行要直接进入内容主题；社交媒体截图优先以“这条微博分享了什么”“这篇小红书笔记讲了什么”这类自然小标题开头。
-        - structuredMarkdown 的写法应接近：
-          这条微博分享了什么
-          这条微博介绍了具体地点、体验和推荐，保留截图里的关键名称。
-
-          具体体验
-          • 用完整句子总结体验、推荐、视觉内容和可行动信息。
-          • 每条要像人在整理收藏笔记，不要像机器抽取字段。
-        - 如果是社交媒体截图，要自然写出发布平台、发布时间、地点、互动数据，不要做成表格。
-        - 如果有地点或店名，要放入 entities，并在 structuredMarkdown 里生成“地址导航”线索。
-        - 如果截图或 OCR 中出现明确酒店、餐厅、店铺、景点、品牌名，必须在 title、summary、structuredMarkdown、entities 中保留原名，不要省略或泛化成“贵阳酒店”“某餐厅”。
-        - 如果名称以口语方式出现，例如“来住珍珀”，要保留可见名称“珍珀”，并结合上下文说明它疑似酒店/住宿地点；不确定的完整店名写入 limitations，不要编造。
-        - entities 只放未来搜索、收藏、导航真正有用的实体：酒店/餐厅/店铺/景点/城市、品牌、菜品、平台、话题。
-        - 不要把手机型号、发布设备、状态栏信息、系统 UI、按钮文案、视频角标、互动入口写入 entities，例如 iPhone 17 Pro Max、LIVE、说点什么吧、转发、评论、赞。
-        - 发布时间、截图时间、状态栏时间通常不要写入 entities；只有预订、订单、行程、活动、待办截止日期等可行动日期才进入 entities。社交媒体发布时间可以自然写在 structuredMarkdown 中。
-        - 必须输出非空 title、summary、structuredMarkdown。
-        - 不要输出“还没有足够文本生成摘要”等兜底文案；信息少时也要整理可确定事实，把不确定部分写入 limitations。
-        - tags、entities 应尽量根据截图和 OCR 填充，除非截图确实没有可识别内容。
-        - \(MemoryTagTaxonomy.promptInstruction.replacingOccurrences(of: "\n", with: "\n        - "))
-        - summary 要像人写的一句话，不要以“用户在……”开头；社交媒体内容优先用“这是一篇/这条微博/博主分享……”。
-
-        JSON 字段必须使用：
-        {
-          "title": "12-28字中文标题",
-          "summary": "自然中文一句话总结",
-          "structuredMarkdown": "自然中文记忆卡片正文，使用短小标题和 • 项目符号，不使用 Markdown 语法",
-          "tags": ["购物"],
-          "entities": ["酒店/餐厅/地点/品牌/菜品/平台/话题"],
-          "limitations": ["无法确定的信息"]
-        }
-        """
+        MemoryCardPrompt.developerInstructions
     }
 
     private func promptText(for item: MemoryItem) -> String {
@@ -767,7 +1009,7 @@ struct CustomVisionAPIClient {
         }
 
         if let jsonData = extractJSONObjectString(from: text)?.data(using: .utf8),
-           let payload = try? JSONDecoder().decode(AIEnrichmentPayload.self, from: jsonData) {
+           let payload = AIEnrichmentPayload.decodeSingleOrFirst(from: jsonData) {
             return payload
         }
 
@@ -775,15 +1017,22 @@ struct CustomVisionAPIClient {
     }
 
     private func decodePayloadIfPresent(from data: Data) -> AIEnrichmentPayload? {
+        guard let object = try? JSONSerialization.jsonObject(with: data) else {
+            return nil
+        }
+
+        if object is [[String: Any]] {
+            return AIEnrichmentPayload.decodeSingleOrFirst(from: data)
+        }
+
         guard
-            let object = try? JSONSerialization.jsonObject(with: data),
             let dictionary = object as? [String: Any],
             dictionary.keys.contains(where: memoryPayloadKeys.contains)
         else {
             return nil
         }
 
-        return try? JSONDecoder().decode(AIEnrichmentPayload.self, from: data)
+        return AIEnrichmentPayload.decodeSingleOrFirst(from: data)
     }
 
     private var memoryPayloadKeys: Set<String> {
@@ -883,8 +1132,18 @@ struct CustomVisionAPIClient {
     }
 
     private func extractJSONObjectString(from text: String) -> String? {
+        let objectStart = text.firstIndex(of: "{")
+        let arrayStart = text.firstIndex(of: "[")
+
+        if let arrayStart,
+           objectStart.map({ arrayStart < $0 }) ?? true,
+           let arrayEnd = text.lastIndex(of: "]"),
+           arrayStart <= arrayEnd {
+            return String(text[arrayStart...arrayEnd])
+        }
+
         guard
-            let start = text.firstIndex(of: "{"),
+            let start = objectStart,
             let end = text.lastIndex(of: "}"),
             start <= end
         else {
