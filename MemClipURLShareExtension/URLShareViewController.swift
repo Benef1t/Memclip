@@ -451,8 +451,8 @@ final class URLShareViewController: UIViewController {
 
     private func handleSavedImageShare(id: UUID, attachments: [CaptureAttachment]) {
         guard let config = ExtensionAIConfig.load(appGroupID: appGroupIdentifier) else {
-            log.warning("No usable AI config — opening app settings")
-            openSettings(errorCode: "no_ai_config")
+            log.warning("No usable AI config — dismissing silently, app will process on next open")
+            finishWithMessage(NSLocalizedString("已保存到闪记，打开 App 后会自动识别。", comment: "Share extension saved, no AI config"))
             return
         }
 
@@ -489,25 +489,6 @@ final class URLShareViewController: UIViewController {
         task.resume()
         session.finishTasksAndInvalidate()
         log.info("Started background upload task \(task.taskIdentifier) for share \(shareID.uuidString)")
-    }
-
-    private func openSettings(errorCode: String) {
-        var components = URLComponents()
-        components.scheme = "memclip"
-        components.host = "settings"
-        components.queryItems = [URLQueryItem(name: "error", value: errorCode)]
-
-        guard let url = components.url, let context = extensionContext else {
-            finishWithMessage(NSLocalizedString("请先在闪记中设置 AI 识别提供商。", comment: ""))
-            return
-        }
-
-        context.open(url) { [weak self] success in
-            guard let self else { return }
-            if !success {
-                self.finishWithMessage(NSLocalizedString("请先在闪记中设置 AI 识别提供商。", comment: ""))
-            }
-        }
     }
 
     // MARK: - Open app (web URL path only)
