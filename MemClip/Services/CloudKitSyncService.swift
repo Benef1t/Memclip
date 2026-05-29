@@ -7,6 +7,7 @@ struct CloudKitImportResult {
 }
 
 enum CloudKitSyncError: LocalizedError {
+    case simulatorUnavailable
     case notSignedIn
     case restricted
     case temporarilyUnavailable
@@ -14,6 +15,8 @@ enum CloudKitSyncError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .simulatorUnavailable:
+            String(localized: "模拟器构建无法验证 CloudKit 同步，请在已登录 iCloud 的真机上测试。")
         case .notSignedIn:
             String(localized: "当前设备没有登录 iCloud，CloudKit 私有数据库不可用。")
         case .restricted:
@@ -30,6 +33,8 @@ final class CloudKitSyncService {
     private enum Schema {
         static let memoryRecordType = "MemoryItem"
         static let attachmentRecordType = "MemoryAttachment"
+        static let manifestRecordType = "MemoryManifest"
+        static let manifestRecordName = "memory-manifest"
         static let itemID = "itemID"
         static let attachmentID = "attachmentID"
         static let title = "title"
@@ -41,16 +46,29 @@ final class CloudKitSyncService {
         static let asset = "asset"
     }
 
+    private struct ManifestPayload: Codable {
+        var version: Int
+        var updatedAt: Date
+        var memoryRecordNames: [String]
+        var attachmentRecordNames: [String]
+    }
+
     private let fileManager: FileManager
-    private let container: CKContainer
-    private let database: CKDatabase
+    private let container: CKContainer?
+    private let database: CKDatabase?
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 
     init(fileManager: FileManager = .default, containerIdentifier: String = AppConstants.cloudKitContainerIdentifier) {
         self.fileManager = fileManager
-        self.container = CKContainer(identifier: containerIdentifier)
+        #if targetEnvironment(simulator)
+        self.container = nil
+        self.database = nil
+        #else
+        let container = CKContainer(identifier: containerIdentifier)
+        self.container = container
         self.database = container.privateCloudDatabase
+        #endif
         self.encoder = JSONEncoder()
         self.decoder = JSONDecoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -62,7 +80,7 @@ final class CloudKitSyncService {
         try await ensureAccountAvailable()
 
         let remoteItems = try await fetchRemoteItems(localStoreDirectory: localStoreDirectory)
-        let mergedItems = Self.mergedItems(remoteItems, with: localItems)
+        let mergedItems = remoteItems.merged(with: localItems)
         let didUpdateLocalStore = itemVersions(mergedItems) != itemVersions(localItems)
         let shouldUpdateCloud = itemVersions(mergedItems) != itemVersions(remoteItems)
 
@@ -86,19 +104,22 @@ final class CloudKitSyncService {
             }
         }
 
+        let memoryRecordNames = items.map { memoryRecordName(itemID: $0.id) }
+        let attachmentRecordNames = items.flatMap { item in
+            item.attachments.map { attachmentRecordName(itemID: item.id, attachmentID: $0.id) }
+        }
+        let currentRecordNames = Set(memoryRecordNames + attachmentRecordNames)
+        let remoteManifest = try await fetchManifest()
+
         let remoteMemoryRecords = try await fetchRecords(
-            recordType: Schema.memoryRecordType,
+            recordIDs: memoryRecordNames.map { CKRecord.ID(recordName: $0) },
             desiredKeys: [Schema.itemID]
         )
         let remoteAttachmentRecords = try await fetchRecords(
-            recordType: Schema.attachmentRecordType,
+            recordIDs: attachmentRecordNames.map { CKRecord.ID(recordName: $0) },
             desiredKeys: [Schema.itemID, Schema.attachmentID]
         )
 
-        let itemIDs = Set(items.map(\.id))
-        let attachmentKeys = Set(items.flatMap { item in
-            item.attachments.map { attachmentRecordName(itemID: item.id, attachmentID: $0.id) }
-        })
         let remoteMemoryRecordsByItemID = Dictionary(
             uniqueKeysWithValues: remoteMemoryRecords.compactMap { record in
                 itemID(from: record).map { ($0, record) }
@@ -120,25 +141,24 @@ final class CloudKitSyncService {
             return records
         }
 
-        let memoryRecordIDsToDelete = remoteMemoryRecords
-            .filter { record in
-                guard let id = itemID(from: record) else { return false }
-                return !itemIDs.contains(id)
-            }
-            .map(\.recordID)
-
-        let attachmentRecordIDsToDelete = remoteAttachmentRecords
-            .filter { !attachmentKeys.contains($0.recordID.recordName) }
-            .map(\.recordID)
+        let manifestRecord = try manifestRecord(
+            memoryRecordNames: memoryRecordNames,
+            attachmentRecordNames: attachmentRecordNames,
+            temporaryFiles: &temporaryFiles
+        )
+        let oldRecordNames = Set((remoteManifest?.memoryRecordNames ?? []) + (remoteManifest?.attachmentRecordNames ?? []))
+        let recordIDsToDelete = oldRecordNames
+            .subtracting(currentRecordNames)
+            .map { CKRecord.ID(recordName: $0) }
 
         try await modifyRecords(
-            saving: recordsToSave,
-            deleting: memoryRecordIDsToDelete + attachmentRecordIDsToDelete
+            saving: recordsToSave + [manifestRecord],
+            deleting: recordIDsToDelete
         )
     }
 
     private func ensureAccountAvailable() async throws {
-        let status = try await container.accountStatus()
+        let status = try await cloudContainer().accountStatus()
         switch status {
         case .available:
             return
@@ -156,11 +176,19 @@ final class CloudKitSyncService {
     }
 
     private func fetchRemoteItems(localStoreDirectory: URL) async throws -> [MemoryItem] {
-        let itemRecords = try await fetchRecords(recordType: Schema.memoryRecordType, desiredKeys: nil)
+        guard let manifest = try await fetchManifest() else { return [] }
+
+        let itemRecords = try await fetchRecords(
+            recordIDs: manifest.memoryRecordNames.map { CKRecord.ID(recordName: $0) },
+            desiredKeys: nil
+        )
         guard !itemRecords.isEmpty else { return [] }
 
         let attachmentRecords = Dictionary(
-            uniqueKeysWithValues: try await fetchRecords(recordType: Schema.attachmentRecordType, desiredKeys: nil)
+            uniqueKeysWithValues: try await fetchRecords(
+                recordIDs: manifest.attachmentRecordNames.map { CKRecord.ID(recordName: $0) },
+                desiredKeys: nil
+            )
                 .map { ($0.recordID.recordName, $0) }
         )
 
@@ -216,6 +244,44 @@ final class CloudKitSyncService {
         }
     }
 
+    private func fetchManifest() async throws -> ManifestPayload? {
+        guard
+            let record = try await fetchRecord(
+                recordID: CKRecord.ID(recordName: Schema.manifestRecordName),
+                desiredKeys: [Schema.payload]
+            ),
+            let payloadAsset = record[Schema.payload] as? CKAsset,
+            let payloadURL = payloadAsset.fileURL
+        else {
+            return nil
+        }
+
+        return try decoder.decode(ManifestPayload.self, from: Data(contentsOf: payloadURL))
+    }
+
+    private func manifestRecord(
+        memoryRecordNames: [String],
+        attachmentRecordNames: [String],
+        temporaryFiles: inout [URL]
+    ) throws -> CKRecord {
+        let record = CKRecord(
+            recordType: Schema.manifestRecordType,
+            recordID: CKRecord.ID(recordName: Schema.manifestRecordName)
+        )
+        let payload = ManifestPayload(
+            version: 1,
+            updatedAt: Date(),
+            memoryRecordNames: memoryRecordNames.sorted(),
+            attachmentRecordNames: attachmentRecordNames.sorted()
+        )
+        let payloadURL = try temporaryAssetURL(pathExtension: "json")
+        try encoder.encode(payload).write(to: payloadURL, options: [.atomic])
+        temporaryFiles.append(payloadURL)
+        record[Schema.updatedAt] = payload.updatedAt as NSDate
+        record[Schema.payload] = CKAsset(fileURL: payloadURL)
+        return record
+    }
+
     private func memoryRecord(
         for item: MemoryItem,
         existingRecord: CKRecord?,
@@ -258,51 +324,36 @@ final class CloudKitSyncService {
         }
     }
 
-    private func fetchRecords(recordType: String, desiredKeys: [String]?) async throws -> [CKRecord] {
-        let query = CKQuery(recordType: recordType, predicate: NSPredicate(value: true))
-
-        do {
-            var response = try await database.records(
-                matching: query,
-                inZoneWith: nil,
-                desiredKeys: desiredKeys,
-                resultsLimit: CKQueryOperation.maximumResults
-            )
-            var records = successfulRecords(from: response.matchResults)
-
-            while let cursor = response.queryCursor {
-                response = try await database.records(
-                    continuingMatchFrom: cursor,
-                    desiredKeys: desiredKeys,
-                    resultsLimit: CKQueryOperation.maximumResults
-                )
-                records.append(contentsOf: successfulRecords(from: response.matchResults))
-            }
-
-            return records
-        } catch {
-            if let ckError = error as? CKError,
-               ckError.code == .unknownItem {
-                return []
-            }
-            throw error
-        }
+    private func fetchRecord(recordID: CKRecord.ID, desiredKeys: [String]?) async throws -> CKRecord? {
+        try await fetchRecords(recordIDs: [recordID], desiredKeys: desiredKeys).first
     }
 
-    private func successfulRecords(
-        from matchResults: [(CKRecord.ID, Result<CKRecord, any Error>)]
-    ) -> [CKRecord] {
-        matchResults.compactMap { _, result in
-            if case let .success(record) = result {
-                return record
+    private func fetchRecords(recordIDs: [CKRecord.ID], desiredKeys: [String]?) async throws -> [CKRecord] {
+        guard !recordIDs.isEmpty else { return [] }
+
+        let database = try privateDatabase()
+        var records: [CKRecord] = []
+        for batch in recordIDs.chunked(into: 200) {
+            let results = try await database.records(for: batch, desiredKeys: desiredKeys)
+            for result in results.values {
+                switch result {
+                case .success(let record):
+                    records.append(record)
+                case .failure(let error):
+                    if let ckError = error as? CKError, ckError.code == .unknownItem {
+                        continue
+                    }
+                    throw error
+                }
             }
-            return nil
         }
+        return records
     }
 
     private func modifyRecords(saving recordsToSave: [CKRecord], deleting recordIDsToDelete: [CKRecord.ID]) async throws {
         guard !recordsToSave.isEmpty || !recordIDsToDelete.isEmpty else { return }
 
+        let database = try privateDatabase()
         let saveBatches = recordsToSave.chunked(into: 200)
         let deleteBatches = recordIDsToDelete.chunked(into: 200)
         let batchCount = max(saveBatches.count, deleteBatches.count)
@@ -323,6 +374,20 @@ final class CloudKitSyncService {
                 throw error
             }
         }
+    }
+
+    private func cloudContainer() throws -> CKContainer {
+        guard let container else {
+            throw CloudKitSyncError.simulatorUnavailable
+        }
+        return container
+    }
+
+    private func privateDatabase() throws -> CKDatabase {
+        guard let database else {
+            throw CloudKitSyncError.simulatorUnavailable
+        }
+        return database
     }
 
     private func firstError<T>(in results: [CKRecord.ID: Result<T, any Error>]) -> (any Error)? {
@@ -372,16 +437,6 @@ final class CloudKitSyncService {
         Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.updatedAt) })
     }
 
-    private static func mergedItems(_ importedItems: [MemoryItem], with currentItems: [MemoryItem]) -> [MemoryItem] {
-        var itemsByID = Dictionary(uniqueKeysWithValues: importedItems.map { ($0.id, $0) })
-        for item in currentItems {
-            if let existing = itemsByID[item.id], existing.updatedAt > item.updatedAt {
-                continue
-            }
-            itemsByID[item.id] = item
-        }
-        return Array(itemsByID.values).sorted { $0.updatedAt > $1.updatedAt }
-    }
 }
 
 private extension Array {

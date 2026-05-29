@@ -3,7 +3,8 @@ import Foundation
 enum AppConstants {
     static let appGroupIdentifier = "group.benef1t.MemClip"
     static let isAppGroupSharingEnabled = true
-    static let isCloudKitSyncEnabled = true
+    static let isCloudKitSyncAvailable = true
+    static let defaultCloudKitSyncEnabled = true
     static let cloudKitContainerIdentifier = "iCloud.benef1t.MemClip"
     static let storeDirectoryName = "MemClipStore"
     static let pendingShareDirectoryName = "PendingShares"
@@ -65,6 +66,7 @@ enum CloudSyncStatus: Equatable {
     case idle
     case syncing
     case synced(Date)
+    case disabled
     case unavailable(String)
     case failed(String)
 
@@ -76,6 +78,8 @@ enum CloudSyncStatus: Equatable {
             String(localized: "正在同步 CloudKit")
         case .synced:
             String(localized: "已同步到 CloudKit")
+        case .disabled:
+            String(localized: "CloudKit 同步已关闭")
         case .unavailable:
             String(localized: "CloudKit 不可用")
         case .failed:
@@ -91,6 +95,8 @@ enum CloudSyncStatus: Equatable {
             String(localized: "正在同步已识别记忆和本地附件。")
         case let .synced(date):
             String(format: String(localized: "最近同步：%@"), date.formatted(date: .omitted, time: .shortened))
+        case .disabled:
+            String(localized: "打开开关后才会同步。")
         case let .unavailable(message), let .failed(message):
             message
         }
@@ -104,6 +110,8 @@ enum CloudSyncStatus: Equatable {
             "icloud.and.arrow.up"
         case .synced:
             "checkmark.icloud.fill"
+        case .disabled:
+            "icloud.slash"
         case .unavailable:
             "icloud.slash"
         case .failed:
@@ -488,5 +496,17 @@ extension URL {
     var isWebURL: Bool {
         guard let scheme = scheme?.lowercased() else { return false }
         return scheme == "http" || scheme == "https"
+    }
+}
+
+extension Array where Element == MemoryItem {
+    /// Merges two item collections using last-writer-wins by updatedAt.
+    func merged(with other: [MemoryItem]) -> [MemoryItem] {
+        var byID = Dictionary(uniqueKeysWithValues: map { ($0.id, $0) })
+        for item in other {
+            if let existing = byID[item.id], existing.updatedAt > item.updatedAt { continue }
+            byID[item.id] = item
+        }
+        return Array(byID.values).sorted { $0.updatedAt > $1.updatedAt }
     }
 }

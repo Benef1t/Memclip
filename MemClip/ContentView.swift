@@ -573,11 +573,11 @@ struct ContentView: View {
 
     private func refreshPendingShares(selecting targetID: MemoryItem.ID? = nil) {
         Task {
-            let importedIDs = await store.reloadAndIngestPendingShares()
+            let importedIDs = await store.reloadAndIngestPendingShares(automaticallyStartProcessing: true)
             if let targetID, store.item(withID: targetID) != nil {
-                presentPendingImport(targetID)
+                selectedItemID = targetID
             } else if let firstID = importedIDs.first {
-                presentPendingImport(firstID)
+                selectedItemID = firstID
             }
         }
     }
@@ -612,7 +612,7 @@ struct ContentView: View {
             if let targetID {
                 store.discardPendingShare(id: targetID)
             }
-            importSharedURL(sharedURL, id: targetID)
+            importSharedURL(sharedURL, id: targetID, automaticallyStartProcessing: true)
             return
         }
 
@@ -631,9 +631,14 @@ struct ContentView: View {
         presentPendingImport(importedID)
     }
 
-    private func importSharedURL(_ url: URL, id: MemoryItem.ID?) {
+    private func importSharedURL(_ url: URL, id: MemoryItem.ID?, automaticallyStartProcessing: Bool = false) {
         let importedID = store.startImportSharedURL(url, id: id, sourceAppName: String(localized: "分享导入"))
-        presentPendingImport(importedID)
+        if automaticallyStartProcessing {
+            store.confirmPendingImport(importedID)
+            selectedItemID = importedID
+        } else {
+            presentPendingImport(importedID)
+        }
     }
 
     private func consumePendingIntentURLImport() {

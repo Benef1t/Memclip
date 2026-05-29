@@ -58,7 +58,7 @@ struct SettingsView: View {
                     apiTestSection
                 }
 
-                if AppConstants.isCloudKitSyncEnabled {
+                if AppConstants.isCloudKitSyncAvailable {
                     cloudKitSection
                 }
             }
@@ -104,6 +104,20 @@ struct SettingsView: View {
 
     private var cloudKitSection: some View {
         Section {
+            Toggle(isOn: cloudKitSyncEnabledBinding) {
+                Label {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("CloudKit 同步")
+                        Text("开启后会自动上传和拉取已识别记忆与本地附件。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    Image(systemName: memoryStore.isCloudKitSyncEnabled ? "icloud" : "icloud.slash")
+                        .foregroundStyle(.blue)
+                }
+            }
+
             HStack(spacing: 12) {
                 Image(systemName: memoryStore.cloudSyncStatus.systemImage)
                     .font(.title3)
@@ -125,16 +139,26 @@ struct SettingsView: View {
                 }
             }
             .padding(.vertical, 4)
+            .disabled(!memoryStore.isCloudKitSyncEnabled)
 
             Button {
                 memoryStore.syncWithCloudKit()
             } label: {
                 Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
             }
+            .disabled(!memoryStore.isCloudKitSyncEnabled || memoryStore.cloudSyncStatus == .syncing)
         } header: {
             Text("CloudKit")
         } footer: {
             Text("已识别的记忆和本地附件会同步到 CloudKit 私有数据库。API Key 和自定义 API 设置只保存在本机。")
+        }
+    }
+
+    private var cloudKitSyncEnabledBinding: Binding<Bool> {
+        Binding {
+            memoryStore.isCloudKitSyncEnabled
+        } set: { isEnabled in
+            memoryStore.setCloudKitSyncEnabled(isEnabled)
         }
     }
 

@@ -13,6 +13,10 @@ private struct PhotoAttachmentImportResult {
     var failureMessages: [String]
 }
 
+private enum MemoryStoreDefaultsKey {
+    static let cloudKitSyncEnabled = "MemClip.CloudKitSyncEnabled"
+}
+
 private actor MemoryRepositoryWorker {
     private let repository = MemoryRepository()
 
@@ -71,11 +75,11 @@ private actor MemoryRepositoryWorker {
     }
 
     func importItemsFromCloudKit(localItems: [MemoryItem]) async throws -> CloudKitImportResult {
-        try await MemoryRepository().importItemsFromCloudKit(localItems: localItems)
+        try await repository.importItemsFromCloudKit(localItems: localItems)
     }
 
     func exportItemsToCloudKit(_ items: [MemoryItem]) async throws {
-        try await MemoryRepository().exportItemsToCloudKit(items)
+        try await repository.exportItemsToCloudKit(items)
     }
 }
 
@@ -86,6 +90,9 @@ final class MemoryStore: ObservableObject {
     @Published var lastQuestion: QAResponse?
     @Published var isProcessing = false
     @Published private(set) var cloudSyncStatus: CloudSyncStatus = .idle
+    @Published private(set) var isCloudKitSyncEnabled: Bool =
+        (UserDefaults.standard.object(forKey: MemoryStoreDefaultsKey.cloudKitSyncEnabled) as? Bool)
+        ?? AppConstants.defaultCloudKitSyncEnabled
 
     private let repository = MemoryRepository()
     private let persistence = MemoryRepositoryWorker()
@@ -97,20 +104,18 @@ final class MemoryStore: ObservableObject {
     private var cloudKitImportTask: Task<Void, Never>?
 
     var filteredItems: [MemoryItem] {
-        let result = items
-
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return result }
+        guard !query.isEmpty else { return items }
 
         if let matchedIDs = repository.searchItemIDs(matching: query) {
             let matchedIDSet = Set(matchedIDs)
             let rankByID = Dictionary(uniqueKeysWithValues: matchedIDs.enumerated().map { ($0.element, $0.offset) })
-            return result
+            return items
                 .filter { matchedIDSet.contains($0.id) }
                 .sorted { (rankByID[$0.id] ?? Int.max) < (rankByID[$1.id] ?? Int.max) }
         }
 
-        return result.filter { $0.searchableText.localizedCaseInsensitiveContains(query) }
+        return items.filter { $0.searchableText.localizedCaseInsensitiveContains(query) }
     }
 
     var availableTags: [String] {
@@ -124,23 +129,45 @@ final class MemoryStore: ObservableObject {
 
     func load() async {
         let localItems = await persistence.loadItems()
-        items = localItems
-        await ingestPendingShares()
-        if AppConstants.isCloudKitSyncEnabled {
-            startCloudKitImport(localItems: items)
+        // Merge instead of overwrite: onOpenURL may have already upserted items (e.g. from a
+        // share extension URL) while this async disk read was in flight on the MainActor.
+        items = localItems.merged(with: items)
+        await ingestPendingShares(automaticallyStartProcessing: true)
+        guard isCloudKitSyncEnabled else {
+            cloudSyncStatus = .disabled
+            return
         }
+        startCloudKitImport(localItems: items)
     }
 
     @discardableResult
-    func reloadAndIngestPendingShares() async -> [MemoryItem.ID] {
+    func reloadAndIngestPendingShares(automaticallyStartProcessing: Bool = true) async -> [MemoryItem.ID] {
         let diskItems = await persistence.loadItems()
-        items = Self.mergedItems(diskItems, with: items)
-        return await ingestPendingShares()
+        items = diskItems.merged(with: items)
+        return await ingestPendingShares(automaticallyStartProcessing: automaticallyStartProcessing)
     }
 
     func syncWithCloudKit() {
-        guard AppConstants.isCloudKitSyncEnabled else { return }
-        exportItemsToCloudKit(items, debounce: false)
+        guard isCloudKitSyncEnabled else {
+            cloudSyncStatus = .disabled
+            return
+        }
+        startCloudKitImport(localItems: items)
+    }
+
+    func setCloudKitSyncEnabled(_ enabled: Bool) {
+        guard isCloudKitSyncEnabled != enabled else { return }
+        isCloudKitSyncEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: MemoryStoreDefaultsKey.cloudKitSyncEnabled)
+
+        if enabled {
+            cloudSyncStatus = .idle
+            startCloudKitImport(localItems: items)
+        } else {
+            cloudKitImportTask?.cancel()
+            cloudKitSyncTask?.cancel()
+            cloudSyncStatus = .disabled
+        }
     }
 
     func exportArchiveDocument() throws -> MemClipArchiveDocument {
@@ -299,7 +326,7 @@ final class MemoryStore: ObservableObject {
     }
 
     @discardableResult
-    func ingestPendingShares() async -> [MemoryItem.ID] {
+    func ingestPendingShares(automaticallyStartProcessing: Bool = true) async -> [MemoryItem.ID] {
         let payloads = await persistence.loadPendingShares()
         guard !payloads.isEmpty else { return [] }
 
@@ -319,18 +346,20 @@ final class MemoryStore: ObservableObject {
                 sourceKind: .shareExtension,
                 captureQuality: captureQuality,
                 sourceURL: payload.url,
-            sourceAppName: payload.sourceAppName,
-            rawText: payload.text,
-            status: .awaitingConfirmation,
-            videoSummaryMode: videoSummaryMode(for: payload.url, preferred: nil)
-        )
+                sourceAppName: payload.sourceAppName,
+                rawText: payload.text,
+                status: .awaitingConfirmation,
+                videoSummaryMode: videoSummaryMode(for: payload.url, preferred: nil)
+            )
 
             item.attachments = await persistence.importPendingAttachments(payload.attachments, for: item.id)
 
             upsert(item)
-            await persistence.saveItems(items)
             importedIDs.append(item.id)
             await persistence.deletePendingShare(id: payload.id)
+            if automaticallyStartProcessing {
+                confirmPendingImport(item.id)
+            }
         }
 
         return importedIDs
@@ -456,6 +485,10 @@ final class MemoryStore: ObservableObject {
     }
 
     private func startCloudKitImport(localItems: [MemoryItem]) {
+        guard isCloudKitSyncEnabled else {
+            cloudSyncStatus = .disabled
+            return
+        }
         cloudKitImportTask?.cancel()
         cloudSyncStatus = .syncing
 
@@ -465,7 +498,7 @@ final class MemoryStore: ObservableObject {
                 let result = try await persistence.importItemsFromCloudKit(localItems: localItems)
                 guard !Task.isCancelled else { return }
                 if result.didUpdateLocalStore {
-                    let merged = Self.mergedItems(result.items, with: items)
+                    let merged = result.items.merged(with: items)
                     items = merged
                     persistItems(merged)
                 }
@@ -480,7 +513,7 @@ final class MemoryStore: ObservableObject {
     }
 
     private func exportItemsToCloudKit(_ snapshot: [MemoryItem], debounce: Bool = true) {
-        guard AppConstants.isCloudKitSyncEnabled else { return }
+        guard isCloudKitSyncEnabled else { return }
         cloudKitSyncTask?.cancel()
         cloudSyncStatus = .syncing
         cloudKitSyncTask = Task { [weak self] in
@@ -500,17 +533,6 @@ final class MemoryStore: ObservableObject {
                 cloudSyncStatus = cloudSyncStatus(from: error)
             }
         }
-    }
-
-    private static func mergedItems(_ importedItems: [MemoryItem], with currentItems: [MemoryItem]) -> [MemoryItem] {
-        var itemsByID = Dictionary(uniqueKeysWithValues: importedItems.map { ($0.id, $0) })
-        for item in currentItems {
-            if let existing = itemsByID[item.id], existing.updatedAt > item.updatedAt {
-                continue
-            }
-            itemsByID[item.id] = item
-        }
-        return Array(itemsByID.values).sorted { $0.updatedAt > $1.updatedAt }
     }
 
     private func cloudSyncStatus(from error: Error) -> CloudSyncStatus {

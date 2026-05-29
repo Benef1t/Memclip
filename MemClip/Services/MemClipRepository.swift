@@ -3,14 +3,13 @@ import UniformTypeIdentifiers
 
 final class MemoryRepository {
     private let fileManager: FileManager
-    private let cloudKitSyncService: CloudKitSyncService
+    private lazy var cloudKitSyncService = CloudKitSyncService(fileManager: fileManager)
     private let database: MemorySQLiteStore
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
 
     init(fileManager: FileManager = .default) {
         self.fileManager = fileManager
-        self.cloudKitSyncService = CloudKitSyncService(fileManager: fileManager)
         self.database = MemorySQLiteStore(
             storeDirectory: Self.databaseStoreDirectory(fileManager: fileManager),
             fileManager: fileManager
@@ -166,11 +165,16 @@ final class MemoryRepository {
     func loadPendingShares() -> [PendingSharePayload] {
         do {
             let directory = try pendingShareDirectory()
-            guard fileManager.fileExists(atPath: directory.path) else { return [] }
+            print("[MemClip] loadPendingShares: directory=\(directory.path)")
+            guard fileManager.fileExists(atPath: directory.path) else {
+                print("[MemClip] loadPendingShares: directory does not exist")
+                return []
+            }
             let files = try fileManager.contentsOfDirectory(
                 at: directory,
                 includingPropertiesForKeys: nil
             ).filter { $0.pathExtension == "json" }
+            print("[MemClip] loadPendingShares: found \(files.count) JSON file(s)")
 
             return files.compactMap { file in
                 do {
@@ -179,22 +183,30 @@ final class MemoryRepository {
                     try? fileManager.removeItem(at: file)
                     return payload
                 } catch {
-                    print("Failed to ingest pending share \(file.lastPathComponent): \(error)")
+                    print("[MemClip] Failed to ingest pending share \(file.lastPathComponent): \(error)")
                     return nil
                 }
             }
             .sorted { $0.createdAt < $1.createdAt }
         } catch {
-            print("Failed to load pending shares: \(error)")
+            print("[MemClip] Failed to load pending shares: \(error)")
             return []
         }
     }
 
     func deletePendingShare(id: UUID) {
         do {
-            let fileURL = try pendingShareDirectory().appendingPathComponent("\(id.uuidString).json")
+            let directory = try pendingShareDirectory()
+            let fileURL = directory.appendingPathComponent("\(id.uuidString).json")
+            let attachmentDirectory = directory.appendingPathComponent(id.uuidString, isDirectory: true)
             if fileManager.fileExists(atPath: fileURL.path) {
                 try fileManager.removeItem(at: fileURL)
+            }
+            if fileManager.fileExists(atPath: attachmentDirectory.path) {
+                let contents = (try? fileManager.contentsOfDirectory(at: attachmentDirectory, includingPropertiesForKeys: nil)) ?? []
+                if contents.isEmpty {
+                    try fileManager.removeItem(at: attachmentDirectory)
+                }
             }
         } catch {
             print("Failed to delete pending share \(id): \(error)")
@@ -204,7 +216,9 @@ final class MemoryRepository {
     func importPendingAttachment(_ attachment: CaptureAttachment, for itemID: UUID) -> CaptureAttachment {
         guard let localURL = attachment.localURL else { return attachment }
         do {
-            return try copyAttachment(from: localURL, for: itemID, preferredKind: attachment.kind)
+            let importedAttachment = try copyAttachment(from: localURL, for: itemID, preferredKind: attachment.kind)
+            removePendingAttachmentIfNeeded(at: localURL)
+            return importedAttachment
         } catch {
             print("Failed to import pending attachment: \(error)")
             return attachment
@@ -430,6 +444,18 @@ final class MemoryRepository {
         return fileManager.containerURL(forSecurityApplicationGroupIdentifier: AppConstants.appGroupIdentifier)
     }
 
+    private func removePendingAttachmentIfNeeded(at url: URL) {
+        guard
+            let directory = try? pendingShareDirectory(),
+            url.path.hasPrefix(directory.path + "/"),
+            fileManager.fileExists(atPath: url.path)
+        else {
+            return
+        }
+
+        try? fileManager.removeItem(at: url)
+    }
+
     private func fallbackContainerURL() throws -> URL {
         try fileManager.url(
             for: .applicationSupportDirectory,
@@ -444,9 +470,10 @@ final class MemoryRepository {
             .replacingOccurrences(of: "/", with: "-")
             .replacingOccurrences(of: ":", with: "-")
 
-        let base = URL(fileURLWithPath: sanitized).deletingPathExtension().lastPathComponent
-        let ext = URL(fileURLWithPath: sanitized).pathExtension
-        var candidate = sanitized.isEmpty ? "attachment" : sanitized
+        let fileURL = URL(fileURLWithPath: sanitized.isEmpty ? "attachment" : sanitized)
+        let base = fileURL.deletingPathExtension().lastPathComponent
+        let ext = fileURL.pathExtension
+        var candidate = fileURL.lastPathComponent
         var index = 1
 
         while fileManager.fileExists(atPath: directory.appendingPathComponent(candidate).path) {
