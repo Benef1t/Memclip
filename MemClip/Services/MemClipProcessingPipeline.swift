@@ -2,8 +2,6 @@ import Foundation
 import UniformTypeIdentifiers
 
 struct MemoryProcessingPipeline {
-    private let ocrService = MemoryOCRService()
-    private let analyzer = MemoryAnalyzer()
     private let enrichmentService = AIEnrichmentService()
     private let webFetcher = WebContentFetcher()
     private let videoSummaryService = VideoSummaryService()
@@ -14,8 +12,6 @@ struct MemoryProcessingPipeline {
     func process(_ item: MemoryItem) async -> MemoryItem {
         var working = item
         working.status = .extracting
-
-        working = recognizeTextFromAttachments(working)
 
         if let url = working.sourceURL {
             if VideoTranscriptService.isSupportedVideoURL(url) {
@@ -50,8 +46,7 @@ struct MemoryProcessingPipeline {
             working.attachments.append(contentsOf: remoteAttachments)
         }
 
-        let analyzed = analyzer.analyze(working)
-        return await enrichmentService.enrich(analyzed)
+        return await enrichmentService.enrich(working)
     }
 
     private func webText(from result: WebExtractionResult) -> String {
@@ -168,30 +163,6 @@ struct MemoryProcessingPipeline {
         }
     }
 
-    private func recognizeTextFromAttachments(_ item: MemoryItem) -> MemoryItem {
-        var updated = item
-
-        for index in updated.attachments.indices {
-            guard
-                updated.attachments[index].extractedText == nil,
-                updated.attachments[index].kind == .image || updated.attachments[index].kind == .screenshot,
-                let url = updated.attachments[index].localURL
-            else {
-                continue
-            }
-
-            if let text = try? ocrService.recognizeText(in: url), !text.isEmpty {
-                updated.attachments[index].extractedText = text
-                if updated.normalizedText.isEmpty {
-                    updated.normalizedText = text
-                } else {
-                    updated.normalizedText += "\n\n" + text
-                }
-            }
-        }
-
-        return updated
-    }
 }
 
 private extension String {

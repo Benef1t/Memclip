@@ -61,13 +61,7 @@ final class URLShareViewController: UIViewController {
             do {
                 try writePendingShare(id: id, text: "", url: nil, attachments: attachments)
                 log.info("writePendingShare succeeded for id \(id)")
-                openMemClip(
-                    for: id,
-                    fallbackMessage: NSLocalizedString(
-                        "已保存到闪记，打开 App 后会自动识别。",
-                        comment: "URL share extension saved but failed to open app"
-                    )
-                )
+                handleSavedImageShare(id: id, attachments: attachments)
             } catch {
                 log.error("writePendingShare failed: \(error)")
                 finishWithMessage(NSLocalizedString("无法保存分享图片，请稍后重试。", comment: "URL share extension failed to save image"))
@@ -452,6 +446,71 @@ final class URLShareViewController: UIViewController {
         let fileURL = directory.appendingPathComponent("\(id.uuidString).json")
         try data.write(to: fileURL, options: [.atomic])
     }
+
+    // MARK: - Background AI recognition (no app jump)
+
+    private func handleSavedImageShare(id: UUID, attachments: [CaptureAttachment]) {
+        guard let config = ExtensionAIConfig.load(appGroupID: appGroupIdentifier) else {
+            log.warning("No usable AI config — opening app settings")
+            openSettings(errorCode: "no_ai_config")
+            return
+        }
+
+        let attachmentInfos = attachments.compactMap { a -> AttachmentInfo? in
+            guard let path = a.localPath else { return nil }
+            return AttachmentInfo(
+                localPath: path,
+                filename: a.filename,
+                uniformTypeIdentifier: a.uniformTypeIdentifier
+            )
+        }
+
+        let client = ShareExtensionAPIClient(config: config, appGroupID: appGroupIdentifier)
+        guard let (request, bodyFileURL) = client.buildRequest(shareID: id, imageAttachments: attachmentInfos) else {
+            log.error("Failed to build API request — falling back to manual open")
+            finishWithMessage(NSLocalizedString("已保存到闪记，打开 App 后会自动识别。", comment: ""))
+            return
+        }
+
+        startBackgroundUpload(shareID: id, request: request, bodyFileURL: bodyFileURL)
+        finishWithMessage(NSLocalizedString("已保存到闪记，正在后台识别…", comment: "Share extension background recognition in progress"))
+    }
+
+    private func startBackgroundUpload(shareID: UUID, request: URLRequest, bodyFileURL: URL) {
+        let sessionID = "benef1t.MemClip.ShareAI"
+        let config = URLSessionConfiguration.background(withIdentifier: sessionID)
+        config.sharedContainerIdentifier = appGroupIdentifier
+        config.sessionSendsLaunchEvents = true
+        config.isDiscretionary = false
+
+        let session = URLSession(configuration: config)
+        let task = session.uploadTask(with: request, fromFile: bodyFileURL)
+        task.taskDescription = shareID.uuidString
+        task.resume()
+        session.finishTasksAndInvalidate()
+        log.info("Started background upload task \(task.taskIdentifier) for share \(shareID.uuidString)")
+    }
+
+    private func openSettings(errorCode: String) {
+        var components = URLComponents()
+        components.scheme = "memclip"
+        components.host = "settings"
+        components.queryItems = [URLQueryItem(name: "error", value: errorCode)]
+
+        guard let url = components.url, let context = extensionContext else {
+            finishWithMessage(NSLocalizedString("请先在闪记中设置 AI 识别提供商。", comment: ""))
+            return
+        }
+
+        context.open(url) { [weak self] success in
+            guard let self else { return }
+            if !success {
+                self.finishWithMessage(NSLocalizedString("请先在闪记中设置 AI 识别提供商。", comment: ""))
+            }
+        }
+    }
+
+    // MARK: - Open app (web URL path only)
 
     private func openMemClip(for id: UUID, sharedURL: URL? = nil, fallbackMessage: String?) {
         var components = URLComponents()

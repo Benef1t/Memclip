@@ -146,31 +146,31 @@
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 2650;
 				LastUpgradeCheck = 2650;
-			TargetAttributes = {
-				32FDEE802FB0356100C797DC = {
-					CreatedOnToolsVersion = 26.5;
-					DevelopmentTeam = SJYK7V3SFF;
-					ProvisioningStyle = Automatic;
-					SystemCapabilities = {
-						com.apple.ApplicationGroups.iOS = {
-							enabled = 1;
+				TargetAttributes = {
+					32FDEE802FB0356100C797DC = {
+						CreatedOnToolsVersion = 26.5;
+						DevelopmentTeam = SJYK7V3SFF;
+						ProvisioningStyle = Automatic;
+						SystemCapabilities = {
+							com.apple.ApplicationGroups.iOS = {
+								enabled = 1;
+							};
+							com.apple.iCloud = {
+								enabled = 1;
+							};
 						};
-						com.apple.iCloud = {
-							enabled = 1;
+					};
+					A1B2C3D42FB1000000000006 = {
+						CreatedOnToolsVersion = 26.5;
+						DevelopmentTeam = SJYK7V3SFF;
+						ProvisioningStyle = Automatic;
+						SystemCapabilities = {
+							com.apple.ApplicationGroups.iOS = {
+								enabled = 1;
+							};
 						};
 					};
 				};
-				A1B2C3D42FB1000000000006 = {
-					CreatedOnToolsVersion = 26.5;
-					DevelopmentTeam = SJYK7V3SFF;
-					ProvisioningStyle = Automatic;
-					SystemCapabilities = {
-						com.apple.ApplicationGroups.iOS = {
-							enabled = 1;
-						};
-					};
-				};
-			};
 			};
 			buildConfigurationList = 32FDEE7C2FB0356100C797DC /* Build configuration list for PBXProject "MemClip" */;
 			developmentRegion = en;

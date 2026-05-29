@@ -229,5 +229,8 @@ final class AIProviderSettingsStore: ObservableObject {
     private func save() {
         guard let data = try? JSONEncoder().encode(configuration) else { return }
         UserDefaults.standard.set(data, forKey: Self.userDefaultsKey)
+        // Mirror to App Group so the share extension can read AI config
+        UserDefaults(suiteName: AppConstants.appGroupIdentifier)?
+            .set(data, forKey: Self.userDefaultsKey)
     }
 }

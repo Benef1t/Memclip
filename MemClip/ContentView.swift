@@ -100,6 +100,9 @@ struct ContentView: View {
         .onOpenURL { url in
             handleIncomingURL(url)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .shareAIResponseReceived)) { _ in
+            refreshPendingShares()
+        }
         .onChange(of: intentRouter.pendingURLImport) { _, _ in
             consumePendingIntentURLImport()
         }
@@ -590,6 +593,11 @@ struct ContentView: View {
 
         if url.isWebURL {
             importURL(url)
+            return
+        }
+
+        if url.scheme == "memclip", url.host == "settings" {
+            showingSettings = true
             return
         }
 

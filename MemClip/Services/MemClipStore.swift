@@ -66,6 +66,10 @@ private actor MemoryRepositoryWorker {
         attachments.map { repository.importPendingAttachment($0, for: itemID) }
     }
 
+    func loadAIResponse(id: UUID) -> AIEnrichmentPayload? {
+        repository.loadAIResponse(id: id)
+    }
+
     func deletePendingShare(id: UUID) {
         repository.deletePendingShare(id: id)
     }
@@ -354,10 +358,15 @@ final class MemoryStore: ObservableObject {
 
             item.attachments = await persistence.importPendingAttachments(payload.attachments, for: item.id)
 
+            // Apply a pre-fetched AI response from the share extension background URLSession if available
+            if let aiPayload = await persistence.loadAIResponse(id: payload.id) {
+                item = applyingAIPayload(aiPayload, to: item)
+            }
+
             upsert(item)
             importedIDs.append(item.id)
             await persistence.deletePendingShare(id: payload.id)
-            if automaticallyStartProcessing {
+            if automaticallyStartProcessing, item.status == .awaitingConfirmation {
                 confirmPendingImport(item.id)
             }
         }
@@ -465,6 +474,24 @@ final class MemoryStore: ObservableObject {
         defer { finishProcessingTask() }
         let processedItem = await process(item)
         upsert(processedItem)
+    }
+
+    private func applyingAIPayload(_ payload: AIEnrichmentPayload, to item: MemoryItem) -> MemoryItem {
+        guard payload.apiFailureMessage == nil else { return item }
+        var updated = item
+        if let title = payload.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            updated.title = title
+        }
+        updated.insight = AIInsight(
+            summary: payload.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "",
+            structuredMarkdown: payload.structuredMarkdown?.trimmingCharacters(in: .whitespacesAndNewlines),
+            entities: (payload.entities ?? []).compactMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty },
+            tags: MemoryTagTaxonomy.normalizedTags(from: payload.tags),
+            limitations: (payload.limitations ?? []).compactMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }
+        )
+        updated.status = updated.insight.limitations.isEmpty ? .ready : .needsReview
+        updated.updatedAt = Date()
+        return updated
     }
 
     private func upsert(_ item: MemoryItem) {
@@ -632,4 +659,8 @@ final class MemoryStore: ObservableObject {
 
         return nil
     }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
