@@ -110,6 +110,9 @@ struct ContentView: View {
             handleBiometricUnlockSettingChange(requiresUnlock)
         }
         .task {
+            store.setAppSettingsCloudSyncHandler { [settingsStore] in
+                settingsStore.syncFromCloudKit()
+            }
             biometricService.refreshAvailability()
             if appSecuritySettingsStore.requiresBiometricUnlock {
                 authenticateForUnlock()

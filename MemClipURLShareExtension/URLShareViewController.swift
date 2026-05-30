@@ -20,8 +20,20 @@ final class URLShareViewController: UIViewController {
         guard !didStart else { return }
         didStart = true
 
-        Task {
-            await importSharedContent()
+        // ScreenshotServicesService disconnects within ~100 ms of the user tapping share,
+        // which causes RunningBoard to suspend this extension before NSItemProvider callbacks
+        // can complete. performExpiringActivity holds a process assertion that prevents
+        // suspension until the block returns, giving the image-load and file-write time to finish.
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "MemClip: import shared content") { [weak self] expired in
+            guard let self, !expired else { return }
+            let sema = DispatchSemaphore(value: 0)
+            Task { [weak self] in
+                await self?.importSharedContent()
+                sema.signal()
+            }
+            // Block this background thread (not the main thread) until importSharedContent
+            // returns — by that point all file writes and the background upload task are done.
+            sema.wait()
         }
     }
 

@@ -6,6 +6,12 @@ struct CloudKitImportResult {
     var didUpdateLocalStore: Bool
 }
 
+struct AppSettingsCloudPayload: Codable {
+    var version: Int
+    var updatedAt: Date
+    var aiProviderConfiguration: AIProviderConfiguration
+}
+
 enum CloudKitSyncError: LocalizedError {
     case simulatorUnavailable
     case notSignedIn
@@ -34,7 +40,9 @@ final class CloudKitSyncService {
         static let memoryRecordType = "MemoryItem"
         static let attachmentRecordType = "MemoryAttachment"
         static let manifestRecordType = "MemoryManifest"
+        static let appSettingsRecordType = "AppSettings"
         static let manifestRecordName = "memory-manifest"
+        static let appSettingsRecordName = "app-settings"
         static let itemID = "itemID"
         static let attachmentID = "attachmentID"
         static let title = "title"
@@ -157,6 +165,42 @@ final class CloudKitSyncService {
         )
     }
 
+    func exportAppSettings(_ configuration: AIProviderConfiguration) async throws {
+        try await ensureAccountAvailable()
+
+        var temporaryFiles: [URL] = []
+        defer {
+            for url in temporaryFiles {
+                try? fileManager.removeItem(at: url)
+            }
+        }
+
+        let payload = AppSettingsCloudPayload(
+            version: 1,
+            updatedAt: Date(),
+            aiProviderConfiguration: configuration
+        )
+        let record = try appSettingsRecord(payload: payload, temporaryFiles: &temporaryFiles)
+        try await modifyRecords(saving: [record], deleting: [])
+    }
+
+    func importAppSettings() async throws -> AppSettingsCloudPayload? {
+        try await ensureAccountAvailable()
+
+        guard
+            let record = try await fetchRecord(
+                recordID: CKRecord.ID(recordName: Schema.appSettingsRecordName),
+                desiredKeys: [Schema.payload]
+            ),
+            let payloadAsset = record[Schema.payload] as? CKAsset,
+            let payloadURL = payloadAsset.fileURL
+        else {
+            return nil
+        }
+
+        return try decoder.decode(AppSettingsCloudPayload.self, from: Data(contentsOf: payloadURL))
+    }
+
     private func ensureAccountAvailable() async throws {
         let status = try await cloudContainer().accountStatus()
         switch status {
@@ -273,6 +317,22 @@ final class CloudKitSyncService {
             updatedAt: Date(),
             memoryRecordNames: memoryRecordNames.sorted(),
             attachmentRecordNames: attachmentRecordNames.sorted()
+        )
+        let payloadURL = try temporaryAssetURL(pathExtension: "json")
+        try encoder.encode(payload).write(to: payloadURL, options: [.atomic])
+        temporaryFiles.append(payloadURL)
+        record[Schema.updatedAt] = payload.updatedAt as NSDate
+        record[Schema.payload] = CKAsset(fileURL: payloadURL)
+        return record
+    }
+
+    private func appSettingsRecord(
+        payload: AppSettingsCloudPayload,
+        temporaryFiles: inout [URL]
+    ) throws -> CKRecord {
+        let record = CKRecord(
+            recordType: Schema.appSettingsRecordType,
+            recordID: CKRecord.ID(recordName: Schema.appSettingsRecordName)
         )
         let payloadURL = try temporaryAssetURL(pathExtension: "json")
         try encoder.encode(payload).write(to: payloadURL, options: [.atomic])

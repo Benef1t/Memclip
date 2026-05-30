@@ -13,7 +13,7 @@ private struct PhotoAttachmentImportResult {
     var failureMessages: [String]
 }
 
-private enum MemoryStoreDefaultsKey {
+enum MemoryStoreDefaultsKey {
     static let cloudKitSyncEnabled = "MemClip.CloudKitSyncEnabled"
 }
 
@@ -85,6 +85,14 @@ private actor MemoryRepositoryWorker {
     func exportItemsToCloudKit(_ items: [MemoryItem]) async throws {
         try await repository.exportItemsToCloudKit(items)
     }
+
+    func importAppSettingsFromCloudKit() async throws -> AppSettingsCloudPayload? {
+        try await repository.importAppSettingsFromCloudKit()
+    }
+
+    func exportAppSettingsToCloudKit(_ configuration: AIProviderConfiguration) async throws {
+        try await repository.exportAppSettingsToCloudKit(configuration)
+    }
 }
 
 @MainActor
@@ -106,6 +114,7 @@ final class MemoryStore: ObservableObject {
     private var activeProcessingTasks = 0
     private var cloudKitSyncTask: Task<Void, Never>?
     private var cloudKitImportTask: Task<Void, Never>?
+    private var appSettingsCloudSyncHandler: (() -> Void)?
 
     var filteredItems: [MemoryItem] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -157,6 +166,10 @@ final class MemoryStore: ObservableObject {
             return
         }
         startCloudKitImport(localItems: items)
+    }
+
+    func setAppSettingsCloudSyncHandler(_ handler: @escaping () -> Void) {
+        appSettingsCloudSyncHandler = handler
     }
 
     func setCloudKitSyncEnabled(_ enabled: Bool) {
@@ -518,6 +531,7 @@ final class MemoryStore: ObservableObject {
         }
         cloudKitImportTask?.cancel()
         cloudSyncStatus = .syncing
+        appSettingsCloudSyncHandler?()
 
         cloudKitImportTask = Task { [weak self] in
             guard let self else { return }

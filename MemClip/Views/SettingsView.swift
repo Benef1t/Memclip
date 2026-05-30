@@ -9,6 +9,7 @@ struct SettingsView: View {
     @State private var isTestingAPI = false
     @State private var testResult: AIProviderConnectionTestResult?
     @State private var testTask: Task<Void, Never>?
+    @State private var isShowingCloudKitDiagnostics = false
 
     private let connectionTester = AIProviderConnectionTester()
 
@@ -76,6 +77,9 @@ struct SettingsView: View {
         }
         .onDisappear {
             cancelAPITest()
+        }
+        .sheet(isPresented: $isShowingCloudKitDiagnostics) {
+            CloudKitDiagnosticView(memoryStore: memoryStore)
         }
     }
 
@@ -147,10 +151,16 @@ struct SettingsView: View {
                 Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
             }
             .disabled(!memoryStore.isCloudKitSyncEnabled || memoryStore.cloudSyncStatus == .syncing)
+
+            Button {
+                isShowingCloudKitDiagnostics = true
+            } label: {
+                Label("CloudKit 诊断", systemImage: "icloud")
+            }
         } header: {
             Text("CloudKit")
         } footer: {
-            Text("已识别的记忆和本地附件会同步到 CloudKit 私有数据库。API Key 和自定义 API 设置只保存在本机。")
+            Text("开启 CloudKit 同步后，AI 设置和 API Key 也会同步到 CloudKit 私有数据库。")
         }
     }
 

@@ -182,23 +182,58 @@ final class AIProviderSettingsStore: ObservableObject {
     }
 
     private static let userDefaultsKey = "ai.provider.configuration.v1"
+    private static let updatedAtUserDefaultsKey = "ai.provider.configuration.updatedAt.v1"
+    private let repository = MemoryRepository()
+    private var localUpdatedAt: Date
+    private var cloudUpdatedAtOverride: Date?
+    private var isApplyingCloudConfiguration = false
+    private var cloudExportTask: Task<Void, Never>?
+    private var cloudImportTask: Task<Void, Never>?
 
     init() {
-        self.configuration = Self.load()
+        let loaded = Self.load()
+        self.configuration = loaded.configuration
+        self.localUpdatedAt = loaded.updatedAt
+        if Self.isCloudKitSyncEnabled {
+            syncFromCloudKit()
+        }
     }
 
     static func currentConfiguration() -> AIProviderConfiguration {
-        load()
+        load().configuration
     }
 
-    private static func load() -> AIProviderConfiguration {
-        guard
-            let data = UserDefaults.standard.data(forKey: userDefaultsKey),
-            let configuration = try? JSONDecoder().decode(AIProviderConfiguration.self, from: data)
-        else {
-            return .default
+    func syncFromCloudKit() {
+        guard Self.isCloudKitSyncEnabled else { return }
+        cloudImportTask?.cancel()
+        cloudImportTask = Task { [weak self, repository] in
+            do {
+                guard let payload = try await repository.importAppSettingsFromCloudKit() else {
+                    guard Self.isCloudKitSyncEnabled else { return }
+                    self?.scheduleCloudExportForCurrentConfiguration()
+                    return
+                }
+                guard Self.isCloudKitSyncEnabled else { return }
+                self?.applyCloudPayloadIfNewer(payload)
+            } catch is CancellationError {
+                return
+            } catch {
+                print("[MemClip] AI settings CloudKit import failed: \(error.localizedDescription)")
+            }
         }
-        return sanitized(configuration)
+    }
+
+    private static func load() -> (configuration: AIProviderConfiguration, updatedAt: Date) {
+        guard let data = UserDefaults.standard.data(forKey: userDefaultsKey) else {
+            return (.default, .distantPast)
+        }
+
+        guard let configuration = try? JSONDecoder().decode(AIProviderConfiguration.self, from: data) else {
+            return (.default, .distantPast)
+        }
+
+        let updatedAt = UserDefaults.standard.object(forKey: updatedAtUserDefaultsKey) as? Date ?? Date()
+        return (sanitized(configuration), updatedAt)
     }
 
     private static func sanitized(_ configuration: AIProviderConfiguration) -> AIProviderConfiguration {
@@ -228,9 +263,50 @@ final class AIProviderSettingsStore: ObservableObject {
 
     private func save() {
         guard let data = try? JSONEncoder().encode(configuration) else { return }
+        let updatedAt = cloudUpdatedAtOverride ?? Date()
+        localUpdatedAt = updatedAt
         UserDefaults.standard.set(data, forKey: Self.userDefaultsKey)
+        UserDefaults.standard.set(updatedAt, forKey: Self.updatedAtUserDefaultsKey)
         // Mirror to App Group so the share extension can read AI config
-        UserDefaults(suiteName: AppConstants.appGroupIdentifier)?
-            .set(data, forKey: Self.userDefaultsKey)
+        let sharedDefaults = UserDefaults(suiteName: AppConstants.appGroupIdentifier)
+        sharedDefaults?.set(data, forKey: Self.userDefaultsKey)
+        sharedDefaults?.set(updatedAt, forKey: Self.updatedAtUserDefaultsKey)
+
+        guard !isApplyingCloudConfiguration else { return }
+        scheduleCloudExport(configuration)
+    }
+
+    private func applyCloudPayloadIfNewer(_ payload: AppSettingsCloudPayload) {
+        guard payload.updatedAt > localUpdatedAt else { return }
+        cloudUpdatedAtOverride = payload.updatedAt
+        isApplyingCloudConfiguration = true
+        configuration = Self.sanitized(payload.aiProviderConfiguration)
+        isApplyingCloudConfiguration = false
+        cloudUpdatedAtOverride = nil
+    }
+
+    private func scheduleCloudExportForCurrentConfiguration() {
+        scheduleCloudExport(configuration)
+    }
+
+    private func scheduleCloudExport(_ configuration: AIProviderConfiguration) {
+        guard Self.isCloudKitSyncEnabled else { return }
+        cloudExportTask?.cancel()
+        cloudExportTask = Task { [repository] in
+            do {
+                try await Task.sleep(nanoseconds: 500_000_000)
+                guard Self.isCloudKitSyncEnabled else { return }
+                try await repository.exportAppSettingsToCloudKit(configuration)
+            } catch is CancellationError {
+                return
+            } catch {
+                print("[MemClip] AI settings CloudKit export failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private static var isCloudKitSyncEnabled: Bool {
+        (UserDefaults.standard.object(forKey: MemoryStoreDefaultsKey.cloudKitSyncEnabled) as? Bool)
+            ?? AppConstants.defaultCloudKitSyncEnabled
     }
 }

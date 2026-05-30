@@ -116,6 +116,14 @@ final class MemoryRepository {
         )
     }
 
+    func exportAppSettingsToCloudKit(_ configuration: AIProviderConfiguration) async throws {
+        try await cloudKitSyncService.exportAppSettings(configuration)
+    }
+
+    func importAppSettingsFromCloudKit() async throws -> AppSettingsCloudPayload? {
+        try await cloudKitSyncService.importAppSettings()
+    }
+
     func copyAttachment(from sourceURL: URL, for itemID: UUID, preferredKind: AttachmentKind? = nil) throws -> CaptureAttachment {
         let directory = try attachmentDirectory(for: itemID)
         try ensureDirectory(directory)
