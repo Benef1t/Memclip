@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import UniformTypeIdentifiers
 #if canImport(FoundationModels)
 import FoundationModels
@@ -650,7 +651,7 @@ struct GeminiVisionAPIClient {
     }
 
     private func imageInlineDataPayloads(from item: MemoryItem) -> [(mimeType: String, base64: String)] {
-        item.visionImageAttachments.compactMap { attachment in
+        item.visionImageAttachments.compactMap { attachment -> (mimeType: String, base64: String)? in
             guard
                 let url = attachment.localURL,
                 let data = try? Data(contentsOf: url)
@@ -658,7 +659,15 @@ struct GeminiVisionAPIClient {
                 return nil
             }
 
-            return (mimeType(for: attachment, url: url), data.base64EncodedString())
+            let mime = mimeType(for: attachment, url: url)
+            let apiSupported = ["image/jpeg", "image/png", "image/gif", "image/webp"]
+            if apiSupported.contains(mime) {
+                return (mime, data.base64EncodedString())
+            }
+            if let image = UIImage(data: data), let jpegData = image.jpegData(compressionQuality: 0.9) {
+                return ("image/jpeg", jpegData.base64EncodedString())
+            }
+            return (mime, data.base64EncodedString())
         }
     }
 

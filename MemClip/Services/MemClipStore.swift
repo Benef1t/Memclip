@@ -66,10 +66,6 @@ private actor MemoryRepositoryWorker {
         attachments.map { repository.importPendingAttachment($0, for: itemID) }
     }
 
-    func loadAIResponse(id: UUID) -> AIEnrichmentPayload? {
-        repository.loadAIResponse(id: id)
-    }
-
     func deletePendingShare(id: UUID) {
         repository.deletePendingShare(id: id)
     }
@@ -142,8 +138,8 @@ final class MemoryStore: ObservableObject {
 
     func load() async {
         let localItems = await persistence.loadItems()
-        // Merge instead of overwrite: onOpenURL may have already upserted items (e.g. from a
-        // share extension URL) while this async disk read was in flight on the MainActor.
+        // Merge instead of overwrite: an intent handler may have already upserted items
+        // while this async disk read was in flight on the MainActor.
         items = localItems.merged(with: items)
         await ingestPendingShares(automaticallyStartProcessing: true)
         guard isCloudKitSyncEnabled else {
@@ -370,11 +366,6 @@ final class MemoryStore: ObservableObject {
             )
 
             item.attachments = await persistence.importPendingAttachments(payload.attachments, for: item.id)
-
-            // Apply a pre-fetched AI response from the share extension background URLSession if available
-            if let aiPayload = await persistence.loadAIResponse(id: payload.id) {
-                item = applyingAIPayload(aiPayload, to: item)
-            }
 
             upsert(item)
             importedIDs.append(item.id)

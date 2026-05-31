@@ -111,6 +111,7 @@
 "%@：%d 条" = "%@: %d";
 "未命名记忆" = "Untitled Memory";
 "无" = "None";
+"截图已被删除，无法导入。" = "Screenshot deleted — cannot import.";
 "解锁 MemClip" = "Unlock MemClip";
 "解锁后才能查看你的记忆。" = "Unlock to view your memories.";
 "使用 %@ 解锁" = "Unlock with %@";

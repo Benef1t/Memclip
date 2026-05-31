@@ -1,571 +1,300 @@
 import UIKit
 import UniformTypeIdentifiers
-import OSLog
-
-private let log = Logger(subsystem: "benef1t.MemClip.URLShareExtension", category: "ShareExtension")
 
 final class URLShareViewController: UIViewController {
+
     private let appGroupIdentifier = "group.benef1t.MemClip"
     private let pendingShareDirectoryName = "PendingShares"
     private var didStart = false
-    private let statusLabel = UILabel()
 
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        configureStatusView()
-    }
-
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
+    // beginRequest fires before viewDidLoad, giving the maximum window to read
+    // NSItemProvider data before ScreenshotServicesService may release it (~100 ms).
+    override func beginRequest(with context: NSExtensionContext) {
+        super.beginRequest(with: context)
         guard !didStart else { return }
         didStart = true
 
-        // ScreenshotServicesService disconnects within ~100 ms of the user tapping share,
-        // which causes RunningBoard to suspend this extension before NSItemProvider callbacks
-        // can complete. performExpiringActivity holds a process assertion that prevents
-        // suspension until the block returns, giving the image-load and file-write time to finish.
-        ProcessInfo.processInfo.performExpiringActivity(withReason: "MemClip: import shared content") { [weak self] expired in
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "MemClip: save shared image") { [weak self] expired in
             guard let self, !expired else { return }
             let sema = DispatchSemaphore(value: 0)
             Task { [weak self] in
-                await self?.importSharedContent()
+                await self?.importImages()
                 sema.signal()
             }
-            // Block this background thread (not the main thread) until importSharedContent
-            // returns — by that point all file writes and the background upload task are done.
             sema.wait()
         }
     }
 
-    private func configureStatusView() {
+    override func viewDidLoad() {
+        super.viewDidLoad()
         view.backgroundColor = .systemBackground
-
-        statusLabel.text = NSLocalizedString("正在打开闪记...", comment: "URL share extension loading message")
-        statusLabel.textColor = .label
-        statusLabel.font = .preferredFont(forTextStyle: .headline)
-        statusLabel.textAlignment = .center
-        statusLabel.numberOfLines = 0
-        statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(statusLabel)
-
-        NSLayoutConstraint.activate([
-            statusLabel.leadingAnchor.constraint(equalTo: view.layoutMarginsGuide.leadingAnchor),
-            statusLabel.trailingAnchor.constraint(equalTo: view.layoutMarginsGuide.trailingAnchor),
-            statusLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor)
-        ])
     }
 
-    private func importSharedContent() async {
-        let id = UUID()
-        let extensionItems = extensionContext?.inputItems.compactMap { $0 as? NSExtensionItem } ?? []
-        let providers = extensionItems.flatMap { $0.attachments ?? [] }
-        log.info("importSharedContent: \(extensionItems.count) items, \(providers.count) providers")
-        for (i, p) in providers.enumerated() {
-            log.info("  provider[\(i)] types: \(p.registeredTypeIdentifiers)")
-        }
+    // MARK: - Import
 
-        // Check images first — many apps (especially Chinese social apps) provide both an image
-        // and a source URL in the same share payload. Prioritising the image gives the user
-        // the content they actually selected rather than a bare link.
-        let attachments = await sharedImageAttachments(for: id)
-        log.info("sharedImageAttachments returned \(attachments.count) attachment(s)")
-        if !attachments.isEmpty {
-            do {
-                try writePendingShare(id: id, text: "", url: nil, attachments: attachments)
-                log.info("writePendingShare succeeded for id \(id)")
-                handleSavedImageShare(id: id, attachments: attachments)
-            } catch {
-                log.error("writePendingShare failed: \(error)")
-                finishWithMessage(NSLocalizedString("无法保存分享图片，请稍后重试。", comment: "URL share extension failed to save image"))
-            }
-            return
-        }
+    private func importImages() async {
+        let providers = (extensionContext?.inputItems.compactMap { $0 as? NSExtensionItem } ?? [])
+            .flatMap { $0.attachments ?? [] }
+            .filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
 
-        if let url = await sharedWebURL() {
-            log.info("Found web URL: \(url)")
-            openMemClip(for: id, sharedURL: url, fallbackMessage: nil)
-            return
-        }
+        guard !providers.isEmpty else { finish(); return }
 
-        log.warning("No importable content found")
-        finishWithMessage(NSLocalizedString("没有找到可导入的链接或图片。", comment: "URL share extension no content message"))
-    }
-
-    private func sharedWebURL() async -> URL? {
-        let extensionItems = extensionContext?.inputItems.compactMap { $0 as? NSExtensionItem } ?? []
-        let providers = extensionItems.flatMap { $0.attachments ?? [] }
+        let shareID = UUID()
+        var attachments: [ExtAttachment] = []
 
         for provider in providers {
-            if let url = await webURL(from: provider) {
-                return url
+            if let att = await loadAttachment(from: provider, shareID: shareID, index: attachments.count) {
+                attachments.append(att)
             }
         }
 
+        guard !attachments.isEmpty else { finish(); return }
+
+        do {
+            try writePendingShare(id: shareID, attachments: attachments)
+            openApp()
+        } catch {
+            finish()
+        }
+    }
+
+    private func loadAttachment(from provider: NSItemProvider, shareID: UUID, index: Int) async -> ExtAttachment? {
+        let types = [UTType.png.identifier, UTType.jpeg.identifier,
+                     UTType.heic.identifier, "public.heif", UTType.image.identifier]
+
+        for typeID in types where provider.hasItemConformingToTypeIdentifier(typeID) {
+            // 1. loadDataRepresentation (fastest, preferred)
+            if let data = try? await loadData(from: provider, typeIdentifier: typeID),
+               let att = try? saveAttachment(data: data, shareID: shareID, typeIdentifier: typeID,
+                                             suggestedName: provider.suggestedName, index: index) {
+                return att
+            }
+            // 2. loadItem — handles UIImage / Data / URL variants
+            if let item = try? await loadItem(from: provider, typeIdentifier: typeID),
+               let data = extractData(from: item),
+               let att = try? saveAttachment(data: data, shareID: shareID, typeIdentifier: typeID,
+                                             suggestedName: provider.suggestedName, index: index) {
+                return att
+            }
+            // 3. loadFileRepresentation — last resort
+            if let fileURL = try? await loadFileRepresentation(from: provider, typeIdentifier: typeID),
+               let data = try? Data(contentsOf: fileURL) {
+                let resolvedType = (try? fileURL.resourceValues(forKeys: [.contentTypeKey])
+                    .contentType?.identifier) ?? typeID
+                return try? saveAttachment(data: data, shareID: shareID, typeIdentifier: resolvedType,
+                                           suggestedName: provider.suggestedName ?? fileURL.lastPathComponent,
+                                           index: index)
+            }
+        }
         return nil
     }
 
-    private func webURL(from provider: NSItemProvider) async -> URL? {
-        let typeIdentifiers = [
-            UTType.url.identifier,
-            UTType.plainText.identifier,
-            UTType.text.identifier
-        ]
-
-        for typeIdentifier in typeIdentifiers where provider.hasItemConformingToTypeIdentifier(typeIdentifier) {
-            guard let item = try? await loadItem(from: provider, typeIdentifier: typeIdentifier) else {
-                continue
-            }
-
-            if let url = webURL(from: item) {
-                return url
-            }
-        }
-
-        return nil
-    }
-
-    private func sharedImageAttachments(for id: UUID) async -> [CaptureAttachment] {
-        let extensionItems = extensionContext?.inputItems.compactMap { $0 as? NSExtensionItem } ?? []
-        let providers = extensionItems.flatMap { $0.attachments ?? [] }
-
-        var attachments: [CaptureAttachment] = []
-        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-            let index = attachments.count
-            if let attachment = await imageAttachment(from: provider, id: id, index: index) {
-                attachments.append(attachment)
-            } else {
-                log.warning("imageAttachment returned nil for provider at index \(index)")
-            }
-        }
-
-        return attachments
-    }
-
-    private func imageAttachment(from provider: NSItemProvider, id: UUID, index: Int) async -> CaptureAttachment? {
-        let typeIdentifiers = [
-            UTType.png.identifier,
-            UTType.jpeg.identifier,
-            UTType.heic.identifier,
-            "public.heif",
-            UTType.image.identifier
-        ]
-
-        for typeIdentifier in typeIdentifiers where provider.hasItemConformingToTypeIdentifier(typeIdentifier) {
-            do {
-                let data = try await loadData(from: provider, typeIdentifier: typeIdentifier)
-                let attachment = try saveImageData(
-                    data,
-                    id: id,
-                    typeIdentifier: typeIdentifier,
-                    suggestedName: provider.suggestedName,
-                    index: index
-                )
-                log.info("Loaded image via loadData, type=\(typeIdentifier), bytes=\(data.count)")
-                return attachment
-            } catch {
-                log.info("loadData failed for \(typeIdentifier): \(error)")
-            }
-
-            do {
-                if let item = try await loadItem(from: provider, typeIdentifier: typeIdentifier) {
-                    let attachment = try saveImageItem(
-                        item,
-                        id: id,
-                        typeIdentifier: typeIdentifier,
-                        suggestedName: provider.suggestedName,
-                        index: index
-                    )
-                    log.info("Loaded image via loadItem, type=\(typeIdentifier)")
-                    return attachment
-                }
-            } catch {
-                log.info("loadItem failed for \(typeIdentifier): \(error)")
-            }
-
-            // loadFileRepresentation is required for iCloud-backed or Live Photo assets that Photos only provides as a temp file
-            do {
-                let fileURL = try await loadFileRepresentation(from: provider, typeIdentifier: typeIdentifier)
-                let attachment = try saveImageFile(fileURL, id: id, typeIdentifier: typeIdentifier, suggestedName: provider.suggestedName, index: index)
-                log.info("Loaded image via loadFileRepresentation, type=\(typeIdentifier), url=\(fileURL.lastPathComponent)")
-                return attachment
-            } catch {
-                log.info("loadFileRepresentation failed for \(typeIdentifier): \(error)")
-            }
-        }
-
-        log.error("All load attempts failed for provider (suggestedName=\(provider.suggestedName ?? "nil"), types=\(provider.registeredTypeIdentifiers))")
-        return nil
-    }
+    // MARK: - Async NSItemProvider wrappers
 
     private func loadData(from provider: NSItemProvider, typeIdentifier: String) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { cont in
             provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else if let data {
-                    continuation.resume(returning: data)
-                } else {
-                    continuation.resume(throwing: URLError(.cannotDecodeContentData))
-                }
+                if let error { cont.resume(throwing: error) }
+                else if let data { cont.resume(returning: data) }
+                else { cont.resume(throwing: URLError(.cannotDecodeContentData)) }
             }
         }
     }
 
     private func loadItem(from provider: NSItemProvider, typeIdentifier: String) async throws -> NSSecureCoding? {
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { cont in
             provider.loadItem(forTypeIdentifier: typeIdentifier, options: nil) { item, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else {
-                    continuation.resume(returning: item)
-                }
+                if let error { cont.resume(throwing: error) }
+                else { cont.resume(returning: item) }
             }
         }
     }
 
     private func loadFileRepresentation(from provider: NSItemProvider, typeIdentifier: String) async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { cont in
             provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                guard let url else {
-                    continuation.resume(throwing: URLError(.cannotDecodeContentData))
-                    return
-                }
-                // Copy to a temp location because the provided URL is only valid during this callback
-                let tempURL = FileManager.default.temporaryDirectory
+                if let error { cont.resume(throwing: error); return }
+                guard let url else { cont.resume(throwing: URLError(.cannotDecodeContentData)); return }
+                let tmp = FileManager.default.temporaryDirectory
                     .appendingPathComponent(UUID().uuidString)
                     .appendingPathExtension(url.pathExtension)
                 do {
-                    try FileManager.default.copyItem(at: url, to: tempURL)
-                    continuation.resume(returning: tempURL)
+                    try FileManager.default.copyItem(at: url, to: tmp)
+                    cont.resume(returning: tmp)
                 } catch {
-                    continuation.resume(throwing: error)
+                    cont.resume(throwing: error)
                 }
             }
         }
     }
 
-    private func webURL(from item: NSSecureCoding) -> URL? {
-        if let url = item as? URL, url.isWebURL {
-            return url
-        }
-
-        if let url = item as? NSURL, let swiftURL = url as URL?, swiftURL.isWebURL {
-            return swiftURL
-        }
-
-        if let text = item as? String {
-            return firstWebURL(in: text)
-        }
-
-        if let data = item as? Data,
-           let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .unicode) {
-            return firstWebURL(in: text)
-        }
-
+    private func extractData(from item: NSSecureCoding) -> Data? {
+        if let image = item as? UIImage { return image.pngData() }
+        if let data = item as? Data { return data }
+        if let url = (item as? URL) ?? (item as? NSURL as? URL),
+           let data = try? Data(contentsOf: url) { return data }
         return nil
     }
 
-    private func firstWebURL(in text: String) -> URL? {
-        guard let expression = try? NSRegularExpression(pattern: #"(https?://[^\s<>"']+)"#) else {
-            return nil
-        }
+    // MARK: - App Group write (mirrors ImportImageToMemClipIntent exactly)
 
-        let range = NSRange(text.startIndex..., in: text)
-        guard
-            let match = expression.firstMatch(in: text, range: range),
-            let matchRange = Range(match.range(at: 1), in: text)
-        else {
-            return nil
-        }
-
-        let value = String(text[matchRange]).trimmingCharacters(in: CharacterSet(charactersIn: " \n\r\t)];,"))
-        let url = URL(string: value)
-        return url?.isWebURL == true ? url : nil
-    }
-
-    private func saveImageItem(
-        _ item: NSSecureCoding,
-        id: UUID,
+    private func saveAttachment(
+        data: Data,
+        shareID: UUID,
         typeIdentifier: String,
         suggestedName: String?,
         index: Int
-    ) throws -> CaptureAttachment {
-        if let image = item as? UIImage, let data = image.pngData() {
-            return try saveImageData(
-                data,
-                id: id,
-                typeIdentifier: UTType.png.identifier,
-                suggestedName: suggestedName,
-                index: index
-            )
-        }
-
-        if let data = item as? Data {
-            return try saveImageData(
-                data,
-                id: id,
-                typeIdentifier: typeIdentifier,
-                suggestedName: suggestedName,
-                index: index
-            )
-        }
-
-        if let url = item as? URL {
-            return try saveImageFile(url, id: id, typeIdentifier: typeIdentifier, suggestedName: suggestedName, index: index)
-        }
-
-        if let nsURL = item as? NSURL {
-            return try saveImageFile(nsURL as URL, id: id, typeIdentifier: typeIdentifier, suggestedName: suggestedName, index: index)
-        }
-
-        throw URLError(.cannotDecodeContentData)
-    }
-
-    private func saveImageFile(
-        _ url: URL,
-        id: UUID,
-        typeIdentifier: String,
-        suggestedName: String?,
-        index: Int
-    ) throws -> CaptureAttachment {
-        let data = try Data(contentsOf: url)
-        let resolvedTypeIdentifier = (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType?.identifier) ?? typeIdentifier
-        return try saveImageData(
-            data,
-            id: id,
-            typeIdentifier: resolvedTypeIdentifier,
-            suggestedName: suggestedName ?? url.lastPathComponent,
-            index: index,
-            originalURL: url
-        )
-    }
-
-    private func saveImageData(
-        _ data: Data,
-        id: UUID,
-        typeIdentifier: String,
-        suggestedName: String?,
-        index: Int,
-        originalURL: URL? = nil
-    ) throws -> CaptureAttachment {
-        let resolvedTypeIdentifier = imageTypeIdentifier(for: data, fallback: typeIdentifier)
-        let directory = try pendingAttachmentDirectory(for: id)
+    ) throws -> ExtAttachment {
+        let (finalData, finalType) = convertToCompatibleFormat(data: data, typeIdentifier: typeIdentifier)
+        let dir = try attachmentDirectory(for: shareID)
         let filename = uniqueFilename(
-            for: imageFilename(suggestedName: suggestedName, typeIdentifier: resolvedTypeIdentifier, index: index),
-            in: directory
+            for: imageFilename(suggestedName: suggestedName, typeIdentifier: finalType, index: index),
+            in: dir
         )
-        let fileURL = directory.appendingPathComponent(filename)
-        try data.write(to: fileURL, options: [.atomic])
-
-        return CaptureAttachment(
+        let fileURL = dir.appendingPathComponent(filename)
+        try finalData.write(to: fileURL, options: .atomic)
+        return ExtAttachment(
             kind: .screenshot,
             filename: filename,
             localPath: fileURL.path,
-            originalURL: originalURL,
-            uniformTypeIdentifier: resolvedTypeIdentifier,
-            byteCount: data.count
+            uniformTypeIdentifier: finalType,
+            byteCount: finalData.count
         )
     }
 
-    private func imageTypeIdentifier(for data: Data, fallback: String) -> String {
+    private func writePendingShare(id: UUID, attachments: [ExtAttachment]) throws {
+        let dir = try pendingShareDirectory()
+        let payload = ExtPendingSharePayload(
+            id: id,
+            createdAt: Date(),
+            sourceAppName: nil,
+            text: "",
+            url: nil,
+            attachments: attachments
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(payload)
+            .write(to: dir.appendingPathComponent("\(id.uuidString).json"), options: .atomic)
+    }
+
+    // MARK: - Image helpers (mirrors ImportImageToMemClipIntent)
+
+    private func convertToCompatibleFormat(data: Data, typeIdentifier: String) -> (Data, String) {
+        let resolved = resolvedImageType(for: data, fallback: typeIdentifier)
+        let compatible = [UTType.png.identifier, UTType.jpeg.identifier,
+                          UTType.gif.identifier, "org.webmproject.webp"]
+        if compatible.contains(resolved) { return (data, resolved) }
+        if let image = UIImage(data: data), let jpeg = image.jpegData(compressionQuality: 0.9) {
+            return (jpeg, UTType.jpeg.identifier)
+        }
+        return (data, resolved)
+    }
+
+    private func resolvedImageType(for data: Data, fallback: String) -> String {
         let bytes = [UInt8](data.prefix(12))
-        if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) {
-            return UTType.png.identifier
-        }
-        if bytes.starts(with: [0xFF, 0xD8, 0xFF]) {
-            return UTType.jpeg.identifier
-        }
-        if bytes.count >= 12,
-           String(bytes: bytes[4..<8], encoding: .ascii) == "ftyp" {
+        if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return UTType.png.identifier }
+        if bytes.starts(with: [0xFF, 0xD8, 0xFF]) { return UTType.jpeg.identifier }
+        if bytes.count >= 12, String(bytes: bytes[4..<8], encoding: .ascii) == "ftyp" {
             return UTType.heic.identifier
         }
         return fallback
     }
 
-    private func pendingShareDirectory() throws -> URL {
-        guard let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier) else {
-            throw URLError(.cannotCreateFile)
-        }
-
-        let directory = containerURL.appendingPathComponent(pendingShareDirectoryName, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
-    }
-
-    private func pendingAttachmentDirectory(for id: UUID) throws -> URL {
-        let directory = try pendingShareDirectory().appendingPathComponent(id.uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
-    }
-
     private func imageFilename(suggestedName: String?, typeIdentifier: String, index: Int) -> String {
-        let fileExtension = UTType(typeIdentifier)?.preferredFilenameExtension ?? "png"
-        let rawBase = suggestedName.map { ($0 as NSString).deletingPathExtension } ?? "screenshot"
-        let cleanedBase = sanitizedFilename(rawBase)
-        let fallbackBase = cleanedBase.isEmpty ? "screenshot" : cleanedBase
-        let base = index == 0 ? fallbackBase : "\(fallbackBase)-\(index + 1)"
-        return "\(base).\(fileExtension)"
+        let ext = UTType(typeIdentifier)?.preferredFilenameExtension ?? "png"
+        let raw = suggestedName.map { ($0 as NSString).deletingPathExtension } ?? "screenshot"
+        let base = sanitizedFilename(raw).isEmpty ? "screenshot" : sanitizedFilename(raw)
+        return index == 0 ? "\(base).\(ext)" : "\(base)-\(index + 1).\(ext)"
     }
 
     private func sanitizedFilename(_ value: String) -> String {
-        let invalidCharacters = CharacterSet(charactersIn: "/\\?%*|\"<>:")
-            .union(.newlines)
-            .union(.controlCharacters)
-        return value
-            .components(separatedBy: invalidCharacters)
+        value.components(separatedBy: CharacterSet(charactersIn: "/\\?%*|\"<>:")
+            .union(.newlines).union(.controlCharacters))
             .joined(separator: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func uniqueFilename(for filename: String, in directory: URL) -> String {
         let base = (filename as NSString).deletingPathExtension
-        let fileExtension = (filename as NSString).pathExtension
+        let ext = (filename as NSString).pathExtension
         var candidate = filename
-        var suffix = 2
-
+        var i = 2
         while FileManager.default.fileExists(atPath: directory.appendingPathComponent(candidate).path) {
-            candidate = fileExtension.isEmpty ? "\(base)-\(suffix)" : "\(base)-\(suffix).\(fileExtension)"
-            suffix += 1
+            candidate = ext.isEmpty ? "\(base)-\(i)" : "\(base)-\(i).\(ext)"
+            i += 1
         }
-
         return candidate
     }
 
-    private func writePendingShare(
-        id: UUID,
-        text: String,
-        url: URL?,
-        attachments: [CaptureAttachment]
-    ) throws {
-        let directory = try pendingShareDirectory()
-        let payload = PendingSharePayload(
-            id: id,
-            createdAt: Date(),
-            sourceAppName: nil,
-            text: text,
-            url: url,
-            attachments: attachments
-        )
+    // MARK: - Directory helpers
 
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(payload)
-        let fileURL = directory.appendingPathComponent("\(id.uuidString).json")
-        try data.write(to: fileURL, options: [.atomic])
+    private func pendingShareDirectory() throws -> URL {
+        guard let base = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: appGroupIdentifier
+        ) else {
+            throw URLError(.cannotCreateFile)
+        }
+        let dir = base.appendingPathComponent(pendingShareDirectoryName, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
     }
 
-    // MARK: - Background AI recognition (no app jump)
-
-    private func handleSavedImageShare(id: UUID, attachments: [CaptureAttachment]) {
-        guard let config = ExtensionAIConfig.load(appGroupID: appGroupIdentifier) else {
-            log.warning("No usable AI config — dismissing silently, app will process on next open")
-            finishWithMessage(NSLocalizedString("已保存到闪记，打开 App 后会自动识别。", comment: "Share extension saved, no AI config"))
-            return
-        }
-
-        let attachmentInfos = attachments.compactMap { a -> AttachmentInfo? in
-            guard let path = a.localPath else { return nil }
-            return AttachmentInfo(
-                localPath: path,
-                filename: a.filename,
-                uniformTypeIdentifier: a.uniformTypeIdentifier
-            )
-        }
-
-        let client = ShareExtensionAPIClient(config: config, appGroupID: appGroupIdentifier)
-        guard let (request, bodyFileURL) = client.buildRequest(shareID: id, imageAttachments: attachmentInfos) else {
-            log.error("Failed to build API request — falling back to manual open")
-            finishWithMessage(NSLocalizedString("已保存到闪记，打开 App 后会自动识别。", comment: ""))
-            return
-        }
-
-        startBackgroundUpload(shareID: id, request: request, bodyFileURL: bodyFileURL)
-        finishWithMessage(NSLocalizedString("已保存到闪记，正在后台识别…", comment: "Share extension background recognition in progress"))
+    private func attachmentDirectory(for shareID: UUID) throws -> URL {
+        let dir = try pendingShareDirectory().appendingPathComponent(shareID.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
     }
 
-    private func startBackgroundUpload(shareID: UUID, request: URLRequest, bodyFileURL: URL) {
-        let sessionID = "benef1t.MemClip.ShareAI"
-        let config = URLSessionConfiguration.background(withIdentifier: sessionID)
-        config.sharedContainerIdentifier = appGroupIdentifier
-        config.sessionSendsLaunchEvents = true
-        config.isDiscretionary = false
+    // MARK: - Open app / finish
 
-        let session = URLSession(configuration: config)
-        let task = session.uploadTask(with: request, fromFile: bodyFileURL)
-        task.taskDescription = shareID.uuidString
-        task.resume()
-        session.finishTasksAndInvalidate()
-        log.info("Started background upload task \(task.taskIdentifier) for share \(shareID.uuidString)")
-    }
+    // Opens the main app via the UIApplication responder chain.
+    // APPLICATION_EXTENSION_API_ONLY = NO allows this in the Extension target.
+    // NSExtensionContext.open() is documented to NOT work for Share Extensions;
+    // this responder-chain approach is the standard workaround used by production apps.
+    private func openApp() {
+        guard let url = URL(string: "memclip://") else { finish(); return }
 
-    // MARK: - Open app (web URL path only)
-
-    private func openMemClip(for id: UUID, sharedURL: URL? = nil, fallbackMessage: String?) {
-        var components = URLComponents()
-        components.scheme = "memclip"
-        components.host = "share"
-        var queryItems = [URLQueryItem(name: "id", value: id.uuidString)]
-        if let sharedURL {
-            queryItems.append(URLQueryItem(name: "url", value: sharedURL.absoluteString))
-        }
-        components.queryItems = queryItems
-
-        guard let url = components.url else {
-            extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
-            return
-        }
-
-        guard let context = extensionContext else {
-            finishWithMessage(NSLocalizedString("无法打开闪记，请稍后重试。", comment: "URL share extension failed to open app"))
-            return
-        }
-
-        log.info("openMemClip: opening \(url)")
-        context.open(url) { [weak self] success in
-            log.info("context.open completed, success=\(success)")
-            guard let self else { return }
-
-            if success {
-                context.completeRequest(returningItems: [], completionHandler: nil)
-                return
+        // Walk up the responder chain to find UIApplication and call open(_:).
+        // The dummy @objc selector below lets `responds(to:)` match on self so
+        // the loop can skip self and keep walking.
+        let selector = #selector(openURL(_:))
+        var responder: UIResponder? = self
+        while let r = responder {
+            if r.responds(to: selector) && r !== self {
+                r.perform(selector, with: url)
+                break
             }
-
-            self.finishWithMessage(
-                fallbackMessage ?? NSLocalizedString(
-                    "无法打开闪记，请稍后重试。",
-                    comment: "URL share extension failed to open app"
-                )
-            )
+            responder = r.next
         }
+
+        // Always complete the request so the share sheet dismisses cleanly.
+        extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
     }
 
-    private func finishWithMessage(_ message: String) {
-        DispatchQueue.main.async { [weak self] in
-            self?.statusLabel.text = message
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-            self?.extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
-        }
+    // Dummy selector — required so the responder chain search can use #selector.
+    @objc private func openURL(_ url: URL) { }
+
+    private func finish() {
+        extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
     }
 }
 
-private struct PendingSharePayload: Encodable {
+// MARK: - Codable types — must match PendingSharePayload / CaptureAttachment in main app
+
+private struct ExtPendingSharePayload: Encodable {
     var id: UUID
     var createdAt: Date
     var sourceAppName: String?
     var text: String
     var url: URL?
-    var attachments: [CaptureAttachment]
+    var attachments: [ExtAttachment]
 }
 
-private struct CaptureAttachment: Encodable {
+private struct ExtAttachment: Encodable {
     var id = UUID()
-    var kind: AttachmentKind
+    var kind: ExtAttachmentKind
     var filename: String
     var localPath: String?
     var originalURL: URL?
@@ -574,13 +303,6 @@ private struct CaptureAttachment: Encodable {
     var extractedText: String?
 }
 
-private enum AttachmentKind: String, Encodable {
+private enum ExtAttachmentKind: String, Encodable {
     case screenshot
-}
-
-private extension URL {
-    var isWebURL: Bool {
-        guard let scheme = scheme?.lowercased() else { return false }
-        return scheme == "http" || scheme == "https"
-    }
 }

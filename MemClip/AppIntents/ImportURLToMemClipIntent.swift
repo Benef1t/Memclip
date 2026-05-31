@@ -57,6 +57,16 @@ struct MemClipAppShortcuts: AppShortcutsProvider {
             shortTitle: "导入链接",
             systemImageName: "link.badge.plus"
         )
+        AppShortcut(
+            intent: ImportImageToMemClipIntent(),
+            phrases: [
+                "Save screenshot to \(.applicationName)",
+                "用 \(.applicationName) 保存截图",
+                "保存图片到 \(.applicationName)"
+            ],
+            shortTitle: "保存截图",
+            systemImageName: "camera.viewfinder"
+        )
     }
 }
 
@@ -65,11 +75,17 @@ struct PendingIntentURLImport: Identifiable, Equatable {
     let url: URL
 }
 
+struct PendingIntentImageImport: Identifiable, Equatable {
+    let id = UUID()
+    let shareID: UUID
+}
+
 @MainActor
 final class MemClipIntentRouter: ObservableObject {
     static let shared = MemClipIntentRouter()
 
     @Published private(set) var pendingURLImport: PendingIntentURLImport?
+    @Published private(set) var pendingImageImport: PendingIntentImageImport?
 
     private init() {}
 
@@ -80,5 +96,14 @@ final class MemClipIntentRouter: ObservableObject {
     func consumePendingURLImport() -> PendingIntentURLImport? {
         defer { pendingURLImport = nil }
         return pendingURLImport
+    }
+
+    func enqueueImageImport(_ shareID: UUID) {
+        pendingImageImport = PendingIntentImageImport(shareID: shareID)
+    }
+
+    func consumePendingImageImport() -> PendingIntentImageImport? {
+        defer { pendingImageImport = nil }
+        return pendingImageImport
     }
 }

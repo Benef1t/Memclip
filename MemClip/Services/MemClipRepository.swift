@@ -202,22 +202,6 @@ final class MemoryRepository {
         }
     }
 
-    func loadAIResponse(id: UUID) -> AIEnrichmentPayload? {
-        do {
-            let directory = try pendingShareDirectory()
-            let fileURL = directory.appendingPathComponent("\(id.uuidString).airesponse")
-            guard fileManager.fileExists(atPath: fileURL.path) else { return nil }
-            let data = try Data(contentsOf: fileURL)
-            let payload = try JSONDecoder().decode(AIEnrichmentPayload.self, from: data)
-            try? fileManager.removeItem(at: fileURL)
-            print("[MemClip] Loaded pre-fetched AI response for share \(id.uuidString)")
-            return payload
-        } catch {
-            print("[MemClip] Failed to load AI response for \(id): \(error)")
-            return nil
-        }
-    }
-
     func deletePendingShare(id: UUID) {
         do {
             let directory = try pendingShareDirectory()

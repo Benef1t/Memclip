@@ -100,11 +100,11 @@ struct ContentView: View {
         .onOpenURL { url in
             handleIncomingURL(url)
         }
-        .onReceive(NotificationCenter.default.publisher(for: .shareAIResponseReceived)) { _ in
-            refreshPendingShares()
-        }
         .onChange(of: intentRouter.pendingURLImport) { _, _ in
             consumePendingIntentURLImport()
+        }
+        .onChange(of: intentRouter.pendingImageImport) { _, _ in
+            consumePendingIntentImageImport()
         }
         .onChange(of: appSecuritySettingsStore.requiresBiometricUnlock) { _, requiresUnlock in
             handleBiometricUnlockSettingChange(requiresUnlock)
@@ -122,6 +122,7 @@ struct ContentView: View {
             await store.load()
             didLoadStore = true
             consumePendingIntentURLImport()
+            consumePendingIntentImageImport()
         }
         .sheet(isPresented: $showingSettings) {
             SettingsView(
@@ -603,31 +604,6 @@ struct ContentView: View {
             showingSettings = true
             return
         }
-
-        guard url.scheme == "memclip", url.host == "share" else { return }
-
-        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        let targetID = components?
-            .queryItems?
-            .first(where: { $0.name == "id" })?
-            .value
-            .flatMap(MemoryItem.ID.init(uuidString:))
-
-        let sharedURL = components?
-            .queryItems?
-            .first(where: { $0.name == "url" })?
-            .value
-            .flatMap(URL.init(string:))
-
-        if let sharedURL, sharedURL.isWebURL {
-            if let targetID {
-                store.discardPendingShare(id: targetID)
-            }
-            importSharedURL(sharedURL, id: targetID, automaticallyStartProcessing: true)
-            return
-        }
-
-        refreshPendingShares(selecting: targetID)
     }
 
     private func importFiles(_ urls: [URL]) {
@@ -655,6 +631,11 @@ struct ContentView: View {
     private func consumePendingIntentURLImport() {
         guard didLoadStore, let request = intentRouter.consumePendingURLImport() else { return }
         importURL(request.url)
+    }
+
+    private func consumePendingIntentImageImport() {
+        guard didLoadStore, intentRouter.consumePendingImageImport() != nil else { return }
+        refreshPendingShares()
     }
 
     private func cancelPendingImport(_ id: MemoryItem.ID) {

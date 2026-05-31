@@ -6,6 +6,7 @@ struct CloudKitDiagnosticView: View {
     @State private var report: CloudKitDiagnosticReport?
     @State private var isLoading = false
     @State private var diagnosticTask: Task<Void, Never>?
+    @State private var xpcTimingLog: String?
 
     private let diagnosticService = CloudKitDiagnosticService()
 
@@ -20,6 +21,8 @@ struct CloudKitDiagnosticView: View {
                         }
                     }
                 }
+
+                xpcTimingSection
 
                 if let report {
                     accountSection(report)
@@ -57,6 +60,7 @@ struct CloudKitDiagnosticView: View {
                 }
             }
             .task {
+                loadXPCTimingLog()
                 await runDiagnostic()
             }
             .onDisappear {
@@ -196,6 +200,40 @@ struct CloudKitDiagnosticView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var xpcTimingSection: some View {
+        Section("XPC Timing Log") {
+            if let log = xpcTimingLog, !log.isEmpty {
+                Text(log)
+                    .font(.caption2)
+                    .monospaced()
+                    .textSelection(.enabled)
+                Button("清除日志", role: .destructive) {
+                    clearXPCTimingLog()
+                }
+            } else {
+                Text("暂无 XPC 时序日志。从截图编辑器分享到 MemClip 后再查看。")
+                    .foregroundStyle(.secondary)
+            }
+            Button("刷新") {
+                loadXPCTimingLog()
+            }
+        }
+    }
+
+    private func loadXPCTimingLog() {
+        guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConstants.appGroupIdentifier) else { return }
+        let file = container.appendingPathComponent("xpc_timing_log.txt")
+        xpcTimingLog = try? String(contentsOf: file, encoding: .utf8)
+    }
+
+    private func clearXPCTimingLog() {
+        guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppConstants.appGroupIdentifier) else { return }
+        let file = container.appendingPathComponent("xpc_timing_log.txt")
+        try? FileManager.default.removeItem(at: file)
+        xpcTimingLog = nil
     }
 
     private var actionSection: some View {
