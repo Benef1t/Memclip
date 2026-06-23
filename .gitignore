@@ -1,0 +1,43 @@
+# Xcode
+build/
+*.xcuserstate
+*.xcuserdata/
+xcuserdata/
+DerivedData/
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Instruments
+timeline.xctimeline
+playground.xcworkspace
+
+# CocoaPods (not used, but just in case)
+Pods/
+Podfile.lock
+
+# Carthage
+Carthage/Build/
+
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+
+# Private config / secrets (never commit API keys)
+Config/Secrets.plist
+*.xcconfig.local
+
+# Fastlane (if added later)
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots/**/*.png
+fastlane/test_output
