@@ -22,6 +22,7 @@ struct ContentView: View {
     @State private var showingMemoryArchiveImporter = false
     @State private var showingMemoryArchiveExporter = false
     @State private var showingPhotoImporter = false
+    @State private var showingVoiceRecorder = false
     @State private var showingSettings = false
     @State private var showingTagSearch = false
     @State private var memoryArchiveDocument = MemClipArchiveDocument()
@@ -131,6 +132,11 @@ struct ContentView: View {
                 appSecuritySettingsStore: appSecuritySettingsStore,
                 biometricService: biometricService
             )
+        }
+        .fullScreenCover(isPresented: $showingVoiceRecorder) {
+            VoiceRecordingView(onComplete: { draft in
+                Task { await store.captureVoiceMemo(draft) }
+            })
         }
         .fullScreenCover(
             isPresented: Binding(
@@ -260,6 +266,14 @@ struct ContentView: View {
                 .help("搜索标签或内容")
 
                 Menu {
+                    Button {
+                        showingVoiceRecorder = true
+                    } label: {
+                        Label("语音速记", systemImage: "waveform")
+                    }
+
+                    Divider()
+
                     Button {
                         prepareMemoryArchiveExport()
                     } label: {
@@ -762,6 +776,15 @@ private struct MemoryDetailContainerView: View {
             },
             onRemoveFollowUp: { itemID, followUpID in
                 store.removeFollowUp(followUpID, from: itemID)
+            },
+            onUpdateVoiceTranscript: { itemID, text in
+                store.updateVoiceTranscript(itemID, text: text)
+            },
+            onReEnrichVoice: { itemID in
+                store.reEnrichVoiceMemo(itemID)
+            },
+            onRetryVoice: { itemID in
+                store.retryVoiceMemo(itemID)
             }
         )
     }

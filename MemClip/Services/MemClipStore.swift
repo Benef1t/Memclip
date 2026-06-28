@@ -219,6 +219,75 @@ final class MemoryStore: ObservableObject {
         upsert(item)
     }
 
+    // MARK: - Voice memos
+
+    /// Lands a voice memo instantly with the local preview text + recorded audio, then
+    /// kicks off background OpenAI transcription and voice enrichment (plan §8).
+    func captureVoiceMemo(_ draft: VoiceMemoDraft) async {
+        var item = MemoryItem(
+            title: String(localized: "语音速记"),
+            sourceKind: .voice,
+            captureQuality: .voiceTranscript,
+            rawText: draft.localPreviewText,
+            status: .extracting
+        )
+
+        do {
+            let attachment = try await persistence.copyAttachment(
+                from: draft.audioURL,
+                for: item.id,
+                preferredKind: .audio
+            )
+            item.attachments = [attachment]
+        } catch {
+            item.insight.limitations.append(
+                String(format: String(localized: "录音保存失败：%@"), error.localizedDescription)
+            )
+        }
+
+        // The original recording lives in a temporary directory; it has been copied into
+        // the item's attachment directory, so the temp file can be removed.
+        try? FileManager.default.removeItem(at: draft.audioURL)
+
+        upsert(item)
+        queueProcessing(item)
+    }
+
+    /// Retries a failed voice memo: re-uploads the audio for transcription and re-enriches.
+    func retryVoiceMemo(_ itemID: MemoryItem.ID) {
+        guard var item = item(withID: itemID), item.sourceKind == .voice else { return }
+        item.status = .extracting
+        item.updatedAt = Date()
+        upsert(item)
+        queueProcessing(item)
+    }
+
+    /// Persists a user-edited transcript without reprocessing (plan §9).
+    func updateVoiceTranscript(_ itemID: MemoryItem.ID, text: String) {
+        guard var item = item(withID: itemID), item.sourceKind == .voice else { return }
+        item.rawText = text
+        item.updatedAt = Date()
+        upsert(item)
+    }
+
+    /// Re-runs only enrichment for a voice memo (after the user edits the transcript),
+    /// leaving the audio untouched (plan §9).
+    func reEnrichVoiceMemo(_ itemID: MemoryItem.ID) {
+        guard let item = item(withID: itemID), item.sourceKind == .voice else { return }
+        var working = item
+        working.status = .extracting
+        working.updatedAt = Date()
+        upsert(working)
+
+        beginProcessingTask()
+        Task { [weak self] in
+            guard let self else { return }
+            let processed = await self.pipeline.reEnrichVoiceMemo(working)
+            self.upsert(processed)
+            self.finishProcessingTask()
+        }
+    }
+
     @discardableResult
     func startImportFiles(_ urls: [URL]) async -> [MemoryItem.ID] {
         guard !urls.isEmpty else { return [] }
@@ -598,6 +667,7 @@ final class MemoryStore: ObservableObject {
         case .screenshot: return .screenshot
         case .pdf, .file, .text, .webArchive: return .file
         case .remoteImage: return .url
+        case .audio: return .voice
         }
     }
 

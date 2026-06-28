@@ -59,6 +59,8 @@ struct SettingsView: View {
                     apiTestSection
                 }
 
+                voiceTranscriptionSection
+
                 if AppConstants.isCloudKitSyncAvailable {
                     cloudKitSection
                 }
@@ -80,6 +82,27 @@ struct SettingsView: View {
         }
         .sheet(isPresented: $isShowingCloudKitDiagnostics) {
             CloudKitDiagnosticView(memoryStore: memoryStore)
+        }
+    }
+
+    private var voiceTranscriptionSection: some View {
+        Section("语音转写") {
+            SecureField("语音转写 API Key（可选）", text: voiceTranscriptionKeyBinding)
+
+            Text("语音速记停止后会上传到 OpenAI 转写定稿。默认复用上方 OpenAI API Key；仅当未填写时才会使用这里的兜底 Key。")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var voiceTranscriptionKeyBinding: Binding<String> {
+        Binding {
+            settingsStore.configuration.voiceTranscriptionAPIKey ?? ""
+        } set: { value in
+            var configuration = settingsStore.configuration
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            configuration.voiceTranscriptionAPIKey = trimmed.isEmpty ? nil : value
+            settingsStore.configuration = configuration
         }
     }
 

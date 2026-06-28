@@ -74,6 +74,9 @@ nonisolated struct AIProviderConfiguration: Codable, Equatable {
     var openAIModel: String?
     var geminiAPIKey: String?
     var geminiModel: String?
+    /// Fallback key used only for voice-memo transcription (OpenAI Whisper / gpt-4o-transcribe)
+    /// when no OpenAI provider key is configured. See voice-memo plan §3.
+    var voiceTranscriptionAPIKey: String?
 
     static let `default` = AIProviderConfiguration(
         provider: .openAI,
@@ -115,6 +118,16 @@ nonisolated struct AIProviderConfiguration: Codable, Equatable {
         default:
             return apiKey
         }
+    }
+
+    /// Resolves the key for voice-memo transcription: prefer the OpenAI provider key,
+    /// then fall back to the dedicated voice transcription key (plan §3).
+    func voiceTranscriptionKey() -> String {
+        let openAI = apiKey(for: .openAI).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !openAI.isEmpty {
+            return openAI
+        }
+        return (voiceTranscriptionAPIKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     func model(for provider: AIProviderKind? = nil) -> String {

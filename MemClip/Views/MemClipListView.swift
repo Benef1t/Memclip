@@ -200,6 +200,10 @@ struct MemoryRowView: View {
                         .lineLimit(1)
                         .foregroundStyle(.white.opacity(0.94))
 
+                    if item.isVoiceMemo {
+                        voiceStatusBadge
+                    }
+
                     if !item.insight.summary.isEmpty {
                         Text(item.insight.summary)
                             .font(.subheadline)
@@ -237,6 +241,27 @@ struct MemoryRowView: View {
         .overlay {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .stroke(isSelected ? Color.accentColor.opacity(0.45) : Color.white.opacity(0.06), lineWidth: 1)
+        }
+    }
+
+    @ViewBuilder
+    private var voiceStatusBadge: some View {
+        switch item.status {
+        case .pending, .extracting:
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(.white.opacity(0.7))
+                Text("处理中")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+        case .failed:
+            Label("待重试", systemImage: "exclamationmark.triangle.fill")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.orange)
+        default:
+            EmptyView()
         }
     }
 

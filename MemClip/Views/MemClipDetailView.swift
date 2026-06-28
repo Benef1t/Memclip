@@ -13,6 +13,9 @@ struct MemoryDetailView: View {
     var onCancelPendingImport: ((MemoryItem.ID) -> Void)?
     var onSubmitFollowUp: ((MemoryItem.ID, MemoryFollowUpRequest) async throws -> MemoryFollowUp)?
     var onRemoveFollowUp: ((MemoryItem.ID, MemoryFollowUp.ID) -> Void)?
+    var onUpdateVoiceTranscript: ((MemoryItem.ID, String) -> Void)?
+    var onReEnrichVoice: ((MemoryItem.ID) -> Void)?
+    var onRetryVoice: ((MemoryItem.ID) -> Void)?
 
     private let backgroundColor = MemoryTheme.background
     private let heroBackgroundColor = Color.black
@@ -416,6 +419,17 @@ struct MemoryDetailView: View {
 
             tokenWrap(title: String(localized: "标签"), values: item.insight.tags)
             tokenWrap(title: String(localized: "实体"), values: item.insight.entities)
+
+            if item.isVoiceMemo {
+                VoiceMemoSection(
+                    item: item,
+                    onUpdateTranscript: onUpdateVoiceTranscript,
+                    onReEnrich: onReEnrichVoice,
+                    onRetry: onRetryVoice
+                )
+                .id(item.id)
+            }
+
             followUpHistorySection(for: item)
         }
         .foregroundStyle(.white)

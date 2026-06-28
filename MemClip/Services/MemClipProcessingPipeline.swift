@@ -5,13 +5,20 @@ struct MemoryProcessingPipeline {
     private let enrichmentService = AIEnrichmentService()
     private let webFetcher = WebContentFetcher()
     private let videoSummaryService = VideoSummaryService()
+    private let transcriptionService = OpenAIAudioTranscriptionService()
     private let repository = MemoryRepository()
     private let maxWebImageCount = 8
     private let maxWebImageBytes = 10 * 1_024 * 1_024
+    private let voiceTranscriptionPromptHint =
+        "这是一段用户口述的灵感或备忘语音，可能包含中英文与专有名词。请逐字转写，不要改写或总结。"
 
     func process(_ item: MemoryItem) async -> MemoryItem {
         var working = item
         working.status = .extracting
+
+        if working.sourceKind == .voice {
+            return await processVoiceMemo(working)
+        }
 
         if let url = working.sourceURL {
             if VideoTranscriptService.isSupportedVideoURL(url) {
@@ -47,6 +54,47 @@ struct MemoryProcessingPipeline {
         }
 
         return await enrichmentService.enrich(working)
+    }
+
+    /// Voice path: upload the recorded m4a to OpenAI for the final transcript (overwriting
+    /// the local preview), then run the voice-specific enrichment. On transcription failure
+    /// the item is left in `.failed` (待重试) with the local preview preserved. See plan §8.
+    private func processVoiceMemo(_ item: MemoryItem) async -> MemoryItem {
+        var working = item
+
+        if let audioURL = working.audioAttachment?.localURL,
+           FileManager.default.fileExists(atPath: audioURL.path) {
+            do {
+                let transcript = try await transcriptionService.transcribe(
+                    audioURL: audioURL,
+                    promptHint: voiceTranscriptionPromptHint
+                )
+                let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    working.rawText = trimmed
+                }
+            } catch {
+                working.status = .failed
+                working.insight.limitations = [voiceFailureMessage(for: error)]
+                working.updatedAt = Date()
+                return working
+            }
+        }
+
+        return await enrichmentService.enrich(working)
+    }
+
+    /// Re-runs only the enrichment for a voice memo (after the user edits the transcript),
+    /// without re-uploading the audio. See plan §9.
+    func reEnrichVoiceMemo(_ item: MemoryItem) async -> MemoryItem {
+        var working = item
+        working.status = .extracting
+        return await enrichmentService.enrich(working)
+    }
+
+    private func voiceFailureMessage(for error: Error) -> String {
+        let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        return String(format: String(localized: "语音转写失败：%@"), detail)
     }
 
     private func webText(from result: WebExtractionResult) -> String {
