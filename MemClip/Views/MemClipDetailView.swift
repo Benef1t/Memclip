@@ -281,23 +281,14 @@ struct MemoryDetailView: View {
         .animation(.spring(response: 0.42, dampingFraction: 0.86), value: isImageExpanded)
     }
 
-    @ViewBuilder
     private func topBar(for item: MemoryItem) -> some View {
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 12) {
-                topBarContent(for: item)
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 24)
-            .padding(.top, 48)
-            .background(statusBarScrim, alignment: .top)
-        } else {
+        GlassEffectContainer(spacing: 12) {
             topBarContent(for: item)
-                .foregroundStyle(.white)
-                .padding(.horizontal, 24)
-                .padding(.top, 48)
-                .background(statusBarScrim, alignment: .top)
         }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 24)
+        .padding(.top, 48)
+        .background(statusBarScrim, alignment: .top)
     }
 
     private func topBarContent(for item: MemoryItem) -> some View {
@@ -526,7 +517,6 @@ struct MemoryDetailView: View {
                 .foregroundStyle(.white)
                 .memClipGlassCapsule(
                     tint: Color.accentColor.opacity(0.22),
-                    fallbackStyle: AnyShapeStyle(Color.accentColor.opacity(0.96)),
                     strokeColor: Color.white.opacity(0.16)
                 )
                 .contentShape(Capsule(style: .continuous))

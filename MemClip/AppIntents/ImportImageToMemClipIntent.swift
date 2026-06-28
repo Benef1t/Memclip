@@ -6,8 +6,7 @@ import UniformTypeIdentifiers
 struct ImportImageToMemClipIntent: AppIntent {
     static var title: LocalizedStringResource = "保存截图到 MemClip"
     static var description = IntentDescription("将截图或图片保存到 MemClip 并用 AI 自动识别。")
-    @available(*, deprecated, message: "Use supportedModes when the minimum deployment target moves to iOS 26.")
-    static var openAppWhenRun: Bool { true }
+    static var supportedModes: IntentModes = .foreground
 
     @Parameter(
         title: "图片",
@@ -56,10 +55,10 @@ struct ImportImageToMemClipIntent: AppIntent {
 
 // MARK: - App Group I/O
 
-private let _appGroupIdentifier = "group.benef1t.MemClip"
-private let _pendingShareDirectoryName = "PendingShares"
+nonisolated private let _appGroupIdentifier = "group.benef1t.MemClip"
+nonisolated private let _pendingShareDirectoryName = "PendingShares"
 
-private func pendingImageShareDirectory() throws -> URL {
+nonisolated private func pendingImageShareDirectory() throws -> URL {
     guard let containerURL = FileManager.default.containerURL(
         forSecurityApplicationGroupIdentifier: _appGroupIdentifier
     ) else {
@@ -70,13 +69,13 @@ private func pendingImageShareDirectory() throws -> URL {
     return directory
 }
 
-private func pendingImageAttachmentDirectory(for id: UUID) throws -> URL {
+nonisolated private func pendingImageAttachmentDirectory(for id: UUID) throws -> URL {
     let directory = try pendingImageShareDirectory().appendingPathComponent(id.uuidString, isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     return directory
 }
 
-private func writeImageToAppGroup(
+nonisolated private func writeImageToAppGroup(
     data: Data,
     shareID: UUID,
     typeIdentifier: String,
@@ -101,7 +100,7 @@ private func writeImageToAppGroup(
     )
 }
 
-private func writePendingSharePayload(id: UUID, attachments: [IntentCaptureAttachment]) throws {
+nonisolated private func writePendingSharePayload(id: UUID, attachments: [IntentCaptureAttachment]) throws {
     let directory = try pendingImageShareDirectory()
     let payload = IntentPendingSharePayload(
         id: id,
@@ -121,7 +120,7 @@ private func writePendingSharePayload(id: UUID, attachments: [IntentCaptureAttac
 
 // MARK: - Image format helpers
 
-private func intentConvertToAPICompatibleFormat(data: Data, typeIdentifier: String) -> (Data, String) {
+nonisolated private func intentConvertToAPICompatibleFormat(data: Data, typeIdentifier: String) -> (Data, String) {
     let resolved = intentImageTypeIdentifier(for: data, fallback: typeIdentifier)
     let apiCompatible = [UTType.png.identifier, UTType.jpeg.identifier, UTType.gif.identifier, "org.webmproject.webp"]
     if apiCompatible.contains(resolved) {
@@ -134,7 +133,7 @@ private func intentConvertToAPICompatibleFormat(data: Data, typeIdentifier: Stri
     return (data, resolved)
 }
 
-private func intentImageTypeIdentifier(for data: Data, fallback: String) -> String {
+nonisolated private func intentImageTypeIdentifier(for data: Data, fallback: String) -> String {
     let bytes = [UInt8](data.prefix(12))
     if bytes.starts(with: [0x89, 0x50, 0x4E, 0x47]) { return UTType.png.identifier }
     if bytes.starts(with: [0xFF, 0xD8, 0xFF]) { return UTType.jpeg.identifier }
@@ -142,7 +141,7 @@ private func intentImageTypeIdentifier(for data: Data, fallback: String) -> Stri
     return fallback
 }
 
-private func intentImageFilename(suggestedName: String, typeIdentifier: String, index: Int) -> String {
+nonisolated private func intentImageFilename(suggestedName: String, typeIdentifier: String, index: Int) -> String {
     let fileExtension = UTType(typeIdentifier)?.preferredFilenameExtension ?? "png"
     let rawBase = (suggestedName as NSString).deletingPathExtension
     let cleanedBase = intentSanitizedFilename(rawBase)
@@ -151,7 +150,7 @@ private func intentImageFilename(suggestedName: String, typeIdentifier: String, 
     return "\(base).\(fileExtension)"
 }
 
-private func intentSanitizedFilename(_ value: String) -> String {
+nonisolated private func intentSanitizedFilename(_ value: String) -> String {
     let invalidCharacters = CharacterSet(charactersIn: "/\\?%*|\"<>:")
         .union(.newlines)
         .union(.controlCharacters)
@@ -161,7 +160,7 @@ private func intentSanitizedFilename(_ value: String) -> String {
         .trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
-private func intentUniqueFilename(for filename: String, in directory: URL) -> String {
+nonisolated private func intentUniqueFilename(for filename: String, in directory: URL) -> String {
     let base = (filename as NSString).deletingPathExtension
     let fileExtension = (filename as NSString).pathExtension
     var candidate = filename
@@ -175,7 +174,7 @@ private func intentUniqueFilename(for filename: String, in directory: URL) -> St
 
 // MARK: - Codable payload (must match URLShareViewController's PendingSharePayload exactly)
 
-private struct IntentPendingSharePayload: Encodable {
+nonisolated private struct IntentPendingSharePayload: Encodable {
     var id: UUID
     var createdAt: Date
     var sourceAppName: String?
@@ -184,7 +183,7 @@ private struct IntentPendingSharePayload: Encodable {
     var attachments: [IntentCaptureAttachment]
 }
 
-private struct IntentCaptureAttachment: Encodable {
+nonisolated private struct IntentCaptureAttachment: Encodable {
     var id = UUID()
     var kind: IntentAttachmentKind
     var filename: String
@@ -195,6 +194,6 @@ private struct IntentCaptureAttachment: Encodable {
     var extractedText: String?
 }
 
-private enum IntentAttachmentKind: String, Encodable {
+nonisolated private enum IntentAttachmentKind: String, Encodable {
     case screenshot
 }

@@ -134,8 +134,7 @@ private struct SwipeableMemoryRowView: View {
                 .memClipGlassCircle(
                     size: 54,
                     font: .title3.weight(.semibold),
-                    tint: Color.red.opacity(0.28),
-                    fallbackStyle: AnyShapeStyle(Color.red.opacity(0.86))
+                    tint: Color.red.opacity(0.28)
                 )
                 .overlay {
                     Circle()

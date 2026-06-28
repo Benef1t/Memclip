@@ -1,6 +1,6 @@
 import Foundation
 
-enum MemoryTagTaxonomy {
+nonisolated enum MemoryTagTaxonomy {
     static let maxTags = 4
 
     static let canonicalTags = [

@@ -138,13 +138,8 @@ struct MemoryFollowUpSheet: View {
         .background(.ultraThinMaterial)
     }
 
-    @ViewBuilder
     private var questionInputControls: some View {
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 10) {
-                questionInputControlsContent
-            }
-        } else {
+        GlassEffectContainer(spacing: 10) {
             questionInputControlsContent
         }
     }
@@ -158,8 +153,7 @@ struct MemoryFollowUpSheet: View {
                     .memClipGlassCircle(
                         size: 42,
                         font: .system(size: 17, weight: .semibold),
-                        tint: speechInput.isRecording ? Color.red.opacity(0.28) : Color.white.opacity(0.08),
-                        fallbackStyle: AnyShapeStyle(speechInput.isRecording ? Color.red.opacity(0.92) : Color.white.opacity(0.10))
+                        tint: speechInput.isRecording ? Color.red.opacity(0.28) : Color.white.opacity(0.08)
                     )
             }
             .buttonStyle(.plain)
@@ -175,8 +169,7 @@ struct MemoryFollowUpSheet: View {
                     .memClipGlassCircle(
                         size: 42,
                         font: .system(size: 17, weight: .bold),
-                        tint: canSubmitTypedQuestion ? Color.accentColor.opacity(0.24) : Color.white.opacity(0.05),
-                        fallbackStyle: AnyShapeStyle(canSubmitTypedQuestion ? Color.accentColor : Color.white.opacity(0.08))
+                        tint: canSubmitTypedQuestion ? Color.accentColor.opacity(0.24) : Color.white.opacity(0.05)
                     )
             }
             .buttonStyle(.plain)
@@ -193,8 +186,7 @@ struct MemoryFollowUpSheet: View {
             .padding(.vertical, 12)
             .memClipGlassRounded(
                 cornerRadius: 8,
-                tint: Color.white.opacity(0.08),
-                fallbackStyle: AnyShapeStyle(Color.white.opacity(0.09))
+                tint: Color.white.opacity(0.08)
             )
             .disabled(speechInput.isRecording || isSubmitting || isTranscribing)
     }

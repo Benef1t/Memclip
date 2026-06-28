@@ -6,17 +6,7 @@ struct FlashCaptureView: View {
     @State private var urlString = ""
     @State private var selectedVideoSummaryMode: VideoSummaryMode = .brief
 
-    @ViewBuilder
     var body: some View {
-        if #available(iOS 26.0, *) {
-            liquidGlassBody
-        } else {
-            legacyBody
-        }
-    }
-
-    @available(iOS 26.0, *)
-    private var liquidGlassBody: some View {
         GlassEffectContainer(spacing: 12) {
             captureContent
                 .padding(14)
@@ -25,16 +15,6 @@ struct FlashCaptureView: View {
                     in: RoundedRectangle(cornerRadius: 18, style: .continuous)
                 )
         }
-    }
-
-    private var legacyBody: some View {
-        captureContent
-            .padding(14)
-            .background(.background, in: RoundedRectangle(cornerRadius: 8))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(.quaternary)
-            }
     }
 
     private var captureContent: some View {
@@ -110,11 +90,7 @@ struct FlashCaptureView: View {
         }
         .disabled(!canSave)
 
-        if #available(iOS 26.0, *) {
-            button.buttonStyle(.glassProminent)
-        } else {
-            button.buttonStyle(.borderedProminent)
-        }
+        button.buttonStyle(.glassProminent)
     }
 
     private var canSave: Bool {

@@ -489,7 +489,6 @@ struct OpenAIVisionAPIClient {
 struct AppleIntelligenceTextClient {
     func enrich(_ item: MemoryItem) async -> AIEnrichmentPayload? {
         #if canImport(FoundationModels)
-        guard #available(iOS 26.0, *) else { return nil }
         let model = SystemLanguageModel.default
         guard model.isAvailable else { return nil }
 

@@ -312,24 +312,10 @@ struct ContentView: View {
         .padding(.bottom, 6)
     }
 
-    @ViewBuilder
     private var tagSearchPanel: some View {
-        if #available(iOS 26.0, *) {
-            liquidGlassTagSearchPanel
-        } else {
-            legacyTagSearchPanel
-        }
-    }
-
-    @available(iOS 26.0, *)
-    private var liquidGlassTagSearchPanel: some View {
         GlassEffectContainer(spacing: 12) {
-            tagSearchPanelContent(searchField: liquidGlassSearchField)
+            tagSearchPanelContent(searchField: searchField)
         }
-    }
-
-    private var legacyTagSearchPanel: some View {
-        tagSearchPanelContent(searchField: legacySearchField)
     }
 
     private func tagSearchPanelContent(searchField: some View) -> some View {
@@ -371,8 +357,7 @@ struct ContentView: View {
         .padding(.vertical, 12)
     }
 
-    @available(iOS 26.0, *)
-    private var liquidGlassSearchField: some View {
+    private var searchField: some View {
         searchFieldContent
             .glassEffect(
                 .regular.tint(Color.accentColor.opacity(0.08)).interactive(true),
@@ -380,22 +365,7 @@ struct ContentView: View {
             )
     }
 
-    private var legacySearchField: some View {
-        searchFieldContent
-            .background(MemoryTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    @ViewBuilder
     private var searchSuggestions: some View {
-        if #available(iOS 26.0, *) {
-            liquidGlassSearchSuggestions
-        } else {
-            legacySearchSuggestions
-        }
-    }
-
-    @available(iOS 26.0, *)
-    private var liquidGlassSearchSuggestions: some View {
         FlowLayout(spacing: 8) {
             ForEach(store.availableTags.prefix(8), id: \.self) { tag in
                 let isSelected = isSelected(tag)
@@ -407,26 +377,6 @@ struct ContentView: View {
                             .regular.tint(searchSuggestionTint(isSelected: isSelected)).interactive(true),
                             in: Capsule()
                         )
-                        .overlay {
-                            Capsule()
-                                .stroke(searchSuggestionStroke(isSelected: isSelected), lineWidth: 1)
-                        }
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
-        }
-    }
-
-    private var legacySearchSuggestions: some View {
-        FlowLayout(spacing: 8) {
-            ForEach(store.availableTags.prefix(8), id: \.self) { tag in
-                let isSelected = isSelected(tag)
-                Button {
-                    store.searchText = isSelected ? "" : tag
-                } label: {
-                    searchSuggestionLabel(for: tag, isSelected: isSelected)
-                        .background(searchSuggestionFill(isSelected: isSelected), in: Capsule())
                         .overlay {
                             Capsule()
                                 .stroke(searchSuggestionStroke(isSelected: isSelected), lineWidth: 1)
@@ -455,10 +405,6 @@ struct ContentView: View {
 
     private func searchSuggestionTint(isSelected: Bool) -> Color {
         isSelected ? Color.accentColor.opacity(0.30) : Color.accentColor.opacity(0.08)
-    }
-
-    private func searchSuggestionFill(isSelected: Bool) -> Color {
-        isSelected ? Color.accentColor.opacity(0.34) : Color.accentColor.opacity(0.14)
     }
 
     private func searchSuggestionStroke(isSelected: Bool) -> Color {
@@ -826,17 +772,7 @@ private struct MemoryQuestionBar: View {
     @State private var question = ""
     @FocusState private var isFocused: Bool
 
-    @ViewBuilder
     var body: some View {
-        if #available(iOS 26.0, *) {
-            liquidGlassBody
-        } else {
-            legacyBody
-        }
-    }
-
-    @available(iOS 26.0, *)
-    private var liquidGlassBody: some View {
         GlassEffectContainer(spacing: 10) {
             VStack(alignment: .leading, spacing: 10) {
                 if let response = store.lastQuestion {
@@ -850,18 +786,6 @@ private struct MemoryQuestionBar: View {
                     )
                     .shadow(color: Color.black.opacity(0.08), radius: 16, x: 0, y: 8)
             }
-        }
-    }
-
-    private var legacyBody: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let response = store.lastQuestion {
-                qaResponseCard(response)
-            }
-
-            questionInput
-                .background(MemoryTheme.surface, in: Capsule())
-                .shadow(color: Color.black.opacity(0.08), radius: 16, x: 0, y: 8)
         }
     }
 

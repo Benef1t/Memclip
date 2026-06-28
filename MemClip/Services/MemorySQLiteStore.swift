@@ -1,7 +1,7 @@
 import Foundation
 import SQLite3
 
-final class MemorySQLiteStore {
+nonisolated final class MemorySQLiteStore {
     private let schemaVersion = 2
     private let databaseURL: URL
     private let fileManager: FileManager
@@ -387,7 +387,7 @@ private enum MemorySQLiteStoreError: LocalizedError {
     }
 }
 
-private struct SearchDocument {
+nonisolated private struct SearchDocument {
     let title: String
     let summary: String
     let body: String
@@ -413,4 +413,4 @@ private struct SearchDocument {
     }
 }
 
-private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+nonisolated private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)

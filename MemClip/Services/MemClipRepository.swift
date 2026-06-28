@@ -1,7 +1,7 @@
 import Foundation
 import UniformTypeIdentifiers
 
-final class MemoryRepository {
+nonisolated final class MemoryRepository {
     private let fileManager: FileManager
     private lazy var cloudKitSyncService = CloudKitSyncService(fileManager: fileManager)
     private let database: MemorySQLiteStore
@@ -525,7 +525,7 @@ final class MemoryRepository {
     }
 }
 
-private struct MemClipArchivePayload: Codable {
+nonisolated private struct MemClipArchivePayload: Codable {
     var version: Int
     var exportedAt: Date
     var items: [MemoryItem]

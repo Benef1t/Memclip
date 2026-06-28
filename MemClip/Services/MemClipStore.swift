@@ -2,13 +2,13 @@ import Combine
 import Foundation
 import UniformTypeIdentifiers
 
-struct ImportedPhotoPayload {
+nonisolated struct ImportedPhotoPayload {
     var data: Data
     var filename: String
     var uniformTypeIdentifier: String?
 }
 
-private struct PhotoAttachmentImportResult {
+nonisolated private struct PhotoAttachmentImportResult {
     var attachments: [CaptureAttachment]
     var failureMessages: [String]
 }

@@ -1,7 +1,7 @@
 import Combine
 import Foundation
 
-enum AIProviderKind: String, Codable, CaseIterable, Identifiable {
+nonisolated enum AIProviderKind: String, Codable, CaseIterable, Identifiable {
     case local
     case appleIntelligence
     case customURL
@@ -61,7 +61,7 @@ enum AIProviderKind: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-struct AIProviderConfiguration: Codable, Equatable {
+nonisolated struct AIProviderConfiguration: Codable, Equatable {
     var provider: AIProviderKind
     var endpointURL: String
     var apiKey: String

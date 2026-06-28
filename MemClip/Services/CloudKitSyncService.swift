@@ -1,18 +1,18 @@
 import CloudKit
 import Foundation
 
-struct CloudKitImportResult {
+nonisolated struct CloudKitImportResult {
     var items: [MemoryItem]
     var didUpdateLocalStore: Bool
 }
 
-struct AppSettingsCloudPayload: Codable {
+nonisolated struct AppSettingsCloudPayload: Codable {
     var version: Int
     var updatedAt: Date
     var aiProviderConfiguration: AIProviderConfiguration
 }
 
-enum CloudKitSyncError: LocalizedError {
+nonisolated enum CloudKitSyncError: LocalizedError {
     case simulatorUnavailable
     case notSignedIn
     case restricted
@@ -35,7 +35,7 @@ enum CloudKitSyncError: LocalizedError {
     }
 }
 
-final class CloudKitSyncService {
+nonisolated final class CloudKitSyncService {
     private enum Schema {
         static let memoryRecordType = "MemoryItem"
         static let attachmentRecordType = "MemoryAttachment"
@@ -54,7 +54,7 @@ final class CloudKitSyncService {
         static let asset = "asset"
     }
 
-    private struct ManifestPayload: Codable {
+    nonisolated private struct ManifestPayload: Codable {
         var version: Int
         var updatedAt: Date
         var memoryRecordNames: [String]
@@ -500,7 +500,7 @@ final class CloudKitSyncService {
 }
 
 private extension Array {
-    func chunked(into size: Int) -> [[Element]] {
+    nonisolated func chunked(into size: Int) -> [[Element]] {
         guard size > 0 else { return [self] }
         return stride(from: 0, to: count, by: size).map {
             Array(self[$0..<Swift.min($0 + size, count)])

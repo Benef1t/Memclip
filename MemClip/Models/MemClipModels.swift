@@ -1,6 +1,6 @@
 import Foundation
 
-enum AppConstants {
+nonisolated enum AppConstants {
     static let appGroupIdentifier = "group.benef1t.MemClip"
     static let isAppGroupSharingEnabled = true
     static let isCloudKitSyncAvailable = true
@@ -11,7 +11,7 @@ enum AppConstants {
     static let attachmentDirectoryName = "Attachments"
 }
 
-enum MemClipStoragePaths {
+nonisolated enum MemClipStoragePaths {
     static func storeDirectory(fileManager: FileManager = .default) throws -> URL {
         let base: URL
         if AppConstants.isAppGroupSharingEnabled,
@@ -62,7 +62,7 @@ enum MemClipStoragePaths {
     }
 }
 
-enum CloudSyncStatus: Equatable {
+nonisolated enum CloudSyncStatus: Equatable {
     case idle
     case syncing
     case synced(Date)
@@ -120,7 +120,7 @@ enum CloudSyncStatus: Equatable {
     }
 }
 
-enum MemorySourceKind: String, Codable, CaseIterable, Identifiable {
+nonisolated enum MemorySourceKind: String, Codable, CaseIterable, Identifiable {
     case shareExtension
     case screenshot
     case url
@@ -159,7 +159,7 @@ enum MemorySourceKind: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-enum CaptureQuality: String, Codable {
+nonisolated enum CaptureQuality: String, Codable {
     case originalAttachment
     case extractedWebContent
     case videoTranscript
@@ -181,7 +181,7 @@ enum CaptureQuality: String, Codable {
     }
 }
 
-enum VideoSummaryMode: String, Codable, CaseIterable, Identifiable {
+nonisolated enum VideoSummaryMode: String, Codable, CaseIterable, Identifiable {
     case brief
     case detailed
 
@@ -202,7 +202,7 @@ enum VideoSummaryMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-enum ProcessingStatus: String, Codable {
+nonisolated enum ProcessingStatus: String, Codable {
     case pending
     case awaitingConfirmation
     case extracting
@@ -222,7 +222,7 @@ enum ProcessingStatus: String, Codable {
     }
 }
 
-enum AttachmentKind: String, Codable {
+nonisolated enum AttachmentKind: String, Codable {
     case image
     case screenshot
     case pdf
@@ -244,7 +244,7 @@ enum AttachmentKind: String, Codable {
     }
 }
 
-struct CaptureAttachment: Identifiable, Codable, Hashable {
+nonisolated struct CaptureAttachment: Identifiable, Codable, Hashable {
     var id: UUID
     var kind: AttachmentKind
     var filename: String
@@ -280,7 +280,7 @@ struct CaptureAttachment: Identifiable, Codable, Hashable {
     }
 }
 
-struct AIInsight: Codable, Hashable {
+nonisolated struct AIInsight: Codable, Hashable {
     var summary: String
     var structuredMarkdown: String?
     var entities: [String]
@@ -296,18 +296,18 @@ struct AIInsight: Codable, Hashable {
     )
 }
 
-enum FollowUpInputMode: String, Codable, Hashable {
+nonisolated enum FollowUpInputMode: String, Codable, Hashable {
     case text
     case voice
 }
 
-enum FollowUpTranscriptSource: String, Codable, Hashable {
+nonisolated enum FollowUpTranscriptSource: String, Codable, Hashable {
     case manual
     case appleSpeech
     case openAITranscription
 }
 
-struct MemoryFollowUp: Identifiable, Codable, Hashable {
+nonisolated struct MemoryFollowUp: Identifiable, Codable, Hashable {
     var id: UUID
     var question: String
     var answer: String
@@ -335,7 +335,7 @@ struct MemoryFollowUp: Identifiable, Codable, Hashable {
     }
 }
 
-struct MemoryFollowUpRequest: Hashable {
+nonisolated struct MemoryFollowUpRequest: Hashable {
     var question: String
     var inputMode: FollowUpInputMode
     var transcriptSource: FollowUpTranscriptSource
@@ -354,7 +354,7 @@ struct MemoryFollowUpRequest: Hashable {
     }
 }
 
-struct MemoryItem: Identifiable, Codable, Hashable {
+nonisolated struct MemoryItem: Identifiable, Codable, Hashable {
     var id: UUID
     var createdAt: Date
     var updatedAt: Date
@@ -460,14 +460,14 @@ struct MemoryItem: Identifiable, Codable, Hashable {
     }
 }
 
-struct QAResponse: Identifiable, Hashable {
+nonisolated struct QAResponse: Identifiable, Hashable {
     var id = UUID()
     var question: String
     var answer: String
     var citations: [MemoryItem]
 }
 
-struct PendingSharePayload: Identifiable, Codable, Hashable {
+nonisolated struct PendingSharePayload: Identifiable, Codable, Hashable {
     var id: UUID
     var createdAt: Date
     var sourceAppName: String?
@@ -493,7 +493,7 @@ struct PendingSharePayload: Identifiable, Codable, Hashable {
 }
 
 extension URL {
-    var isWebURL: Bool {
+    nonisolated var isWebURL: Bool {
         guard let scheme = scheme?.lowercased() else { return false }
         return scheme == "http" || scheme == "https"
     }
@@ -501,7 +501,7 @@ extension URL {
 
 extension Array where Element == MemoryItem {
     /// Merges two item collections using last-writer-wins by updatedAt.
-    func merged(with other: [MemoryItem]) -> [MemoryItem] {
+    nonisolated func merged(with other: [MemoryItem]) -> [MemoryItem] {
         var byID = Dictionary(uniqueKeysWithValues: map { ($0.id, $0) })
         for item in other {
             if let existing = byID[item.id], existing.updatedAt > item.updatedAt { continue }

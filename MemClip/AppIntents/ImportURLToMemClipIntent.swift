@@ -5,8 +5,7 @@ import Foundation
 struct ImportURLToMemClipIntent: AppIntent {
     static var title: LocalizedStringResource = "导入链接到 MemClip"
     static var description = IntentDescription("打开 MemClip 确认并识别一个网页链接。")
-    @available(*, deprecated, message: "Use supportedModes when the minimum deployment target moves to iOS 26.")
-    static var openAppWhenRun: Bool { true }
+    static var supportedModes: IntentModes = .foreground
 
     @Parameter(
         title: "链接",
