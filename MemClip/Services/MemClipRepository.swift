@@ -41,11 +41,34 @@ nonisolated final class MemoryRepository {
     }
 
     func searchItemIDs(matching query: String) -> [MemoryItem.ID]? {
+        searchItemIDs(matching: query, queryEmbedding: nil)
+    }
+
+    /// Fused lexical + vector search. Pass a precomputed `queryEmbedding` to enable the
+    /// vector pass; `nil` falls back to lexical-only (FTS5/LIKE).
+    func searchItemIDs(matching query: String, queryEmbedding: [Float]?) -> [MemoryItem.ID]? {
         do {
-            return try database.searchItemIDs(matching: query)
+            return try database.searchItemIDs(matching: query, queryEmbedding: queryEmbedding)
         } catch {
             print("Failed to search memories: \(error)")
             return nil
+        }
+    }
+
+    func saveEmbedding(_ embedding: [Float], for id: UUID) {
+        do {
+            try database.saveEmbedding(embedding, for: id)
+        } catch {
+            print("Failed to save embedding for \(id): \(error)")
+        }
+    }
+
+    func embeddedItemIDs() -> Set<UUID> {
+        do {
+            return Set(try database.loadEmbeddedItemIDs())
+        } catch {
+            print("Failed to load embedded item ids: \(error)")
+            return []
         }
     }
 

@@ -28,6 +28,18 @@ private actor MemoryRepositoryWorker {
         repository.saveItems(items)
     }
 
+    func searchItemIDs(matching query: String, queryEmbedding: [Float]?) -> [MemoryItem.ID]? {
+        repository.searchItemIDs(matching: query, queryEmbedding: queryEmbedding)
+    }
+
+    func saveEmbedding(_ embedding: [Float], for id: UUID) {
+        repository.saveEmbedding(embedding, for: id)
+    }
+
+    func embeddedItemIDs() -> Set<UUID> {
+        repository.embeddedItemIDs()
+    }
+
     func copyAttachment(from url: URL, for itemID: UUID, preferredKind: AttachmentKind) throws -> CaptureAttachment {
         try repository.copyAttachment(from: url, for: itemID, preferredKind: preferredKind)
     }
@@ -107,24 +119,135 @@ final class MemoryStore: ObservableObject {
     private let pipeline = MemoryProcessingPipeline()
     private let questionAnswering = MemoryQuestionAnswering()
     private let followUpService = MemoryFollowUpService()
+    private let embeddingService = EmbeddingService()
     private var activeProcessingTasks = 0
     private var cloudKitSyncTask: Task<Void, Never>?
     private var cloudKitImportTask: Task<Void, Never>?
     private var appSettingsCloudSyncHandler: (() -> Void)?
 
+    // Async fused-search state. `fusedSearchIDs` holds the vector+lexical ranking for
+    // `fusedSearchQuery`; `filteredItems` prefers it and falls back to synchronous lexical
+    // search while it is still being computed.
+    @Published private(set) var fusedSearchIDs: [MemoryItem.ID]? = nil
+    private var fusedSearchQuery = ""
+    private var searchCancellable: AnyCancellable?
+    private var vectorSearchTask: Task<Void, Never>?
+    private var embeddingBackfillTask: Task<Void, Never>?
+
+    init() {
+        searchCancellable = $searchText
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .removeDuplicates()
+            .debounce(for: .milliseconds(250), scheduler: RunLoop.main)
+            .sink { [weak self] query in
+                Task { @MainActor in
+                    self?.updateVectorSearch(for: query)
+                }
+            }
+    }
+
     var filteredItems: [MemoryItem] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return items }
 
+        // Prefer the async fused (vector + lexical) ranking once it matches the live query.
+        if fusedSearchQuery == query, let fusedIDs = fusedSearchIDs {
+            return ordered(items, by: fusedIDs)
+        }
+
+        // Immediate lexical fallback while the fused result is still being computed
+        // (or when no embedding/API key is available).
         if let matchedIDs = repository.searchItemIDs(matching: query) {
-            let matchedIDSet = Set(matchedIDs)
-            let rankByID = Dictionary(uniqueKeysWithValues: matchedIDs.enumerated().map { ($0.element, $0.offset) })
-            return items
-                .filter { matchedIDSet.contains($0.id) }
-                .sorted { (rankByID[$0.id] ?? Int.max) < (rankByID[$1.id] ?? Int.max) }
+            return ordered(items, by: matchedIDs)
         }
 
         return items.filter { $0.searchableText.localizedCaseInsensitiveContains(query) }
+    }
+
+    private func ordered(_ items: [MemoryItem], by ids: [MemoryItem.ID]) -> [MemoryItem] {
+        let idSet = Set(ids)
+        let rankByID = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
+        return items
+            .filter { idSet.contains($0.id) }
+            .sorted { (rankByID[$0.id] ?? Int.max) < (rankByID[$1.id] ?? Int.max) }
+    }
+
+    /// Embeds the live query and fuses vector + lexical search off the main render path.
+    private func updateVectorSearch(for query: String) {
+        vectorSearchTask?.cancel()
+
+        guard !query.isEmpty else {
+            fusedSearchQuery = ""
+            fusedSearchIDs = nil
+            return
+        }
+
+        vectorSearchTask = Task { [weak self] in
+            guard let self else { return }
+            let queryEmbedding = try? await self.embeddingService.embed(query)
+            if Task.isCancelled { return }
+            let ids = await self.persistence.searchItemIDs(
+                matching: query,
+                queryEmbedding: queryEmbedding
+            )
+            if Task.isCancelled { return }
+            // Drop the result if the user has already typed a different query.
+            guard self.searchText.trimmingCharacters(in: .whitespacesAndNewlines) == query else { return }
+            self.fusedSearchQuery = query
+            self.fusedSearchIDs = ids
+        }
+    }
+
+    // MARK: - Embeddings
+
+    /// Concatenated text used to embed a memory: title + summary + tags (vector-search plan).
+    static func embeddingText(for item: MemoryItem) -> String {
+        var parts = [item.title, item.insight.summary]
+        let tags = item.insight.tags.joined(separator: " ")
+        if !tags.isEmpty { parts.append(tags) }
+        return parts
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n")
+    }
+
+    /// Generates and stores an embedding for a freshly enriched memory (fire-and-forget).
+    private func scheduleEmbeddingIfReady(_ item: MemoryItem) {
+        guard item.status == .ready || item.status == .needsReview else { return }
+        let text = Self.embeddingText(for: item)
+        guard !text.isEmpty else { return }
+        let id = item.id
+        Task { [weak self] in
+            guard let self else { return }
+            guard let vector = try? await self.embeddingService.embed(text) else { return }
+            await self.persistence.saveEmbedding(vector, for: id)
+        }
+    }
+
+    /// Backfills embeddings for memories that don't have one yet (e.g. items that predate
+    /// vector search, or whose embedding generation previously failed). Rate limited to one
+    /// request per second so a large library doesn't hammer the API (vector-search plan §4).
+    private func backfillMissingEmbeddings() {
+        embeddingBackfillTask?.cancel()
+        embeddingBackfillTask = Task { [weak self] in
+            guard let self else { return }
+            let embeddedIDs = await self.persistence.embeddedItemIDs()
+            let pending = self.items.filter { item in
+                !embeddedIDs.contains(item.id)
+                    && (item.status == .ready || item.status == .needsReview)
+            }
+
+            for item in pending {
+                if Task.isCancelled { return }
+                let text = Self.embeddingText(for: item)
+                guard !text.isEmpty else { continue }
+                if let vector = try? await self.embeddingService.embed(text) {
+                    if Task.isCancelled { return }
+                    await self.persistence.saveEmbedding(vector, for: item.id)
+                }
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+        }
     }
 
     var availableTags: [String] {
@@ -142,6 +265,7 @@ final class MemoryStore: ObservableObject {
         // while this async disk read was in flight on the MainActor.
         items = localItems.merged(with: items)
         await ingestPendingShares(automaticallyStartProcessing: true)
+        backfillMissingEmbeddings()
         guard isCloudKitSyncEnabled else {
             cloudSyncStatus = .disabled
             return
@@ -217,6 +341,7 @@ final class MemoryStore: ObservableObject {
         defer { finishProcessingTask() }
         item = await process(item)
         upsert(item)
+        scheduleEmbeddingIfReady(item)
     }
 
     @discardableResult
@@ -478,6 +603,7 @@ final class MemoryStore: ObservableObject {
         defer { finishProcessingTask() }
         let processedItem = await process(item)
         upsert(processedItem)
+        scheduleEmbeddingIfReady(processedItem)
     }
 
     private func applyingAIPayload(_ payload: AIEnrichmentPayload, to item: MemoryItem) -> MemoryItem {

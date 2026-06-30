@@ -2,7 +2,7 @@ import Foundation
 import SQLite3
 
 nonisolated final class MemorySQLiteStore {
-    private let schemaVersion = 2
+    private let schemaVersion = 3
     private let databaseURL: URL
     private let fileManager: FileManager
     private let encoder: JSONEncoder
@@ -34,29 +34,110 @@ nonisolated final class MemorySQLiteStore {
     func saveItems(_ items: [MemoryItem]) throws {
         try withDatabase { database in
             try transaction(database) {
+                // `saveItems` rewrites the whole table (DELETE + re-INSERT). Embeddings live
+                // in a separate column that is NOT part of MemoryItem, so snapshot and restore
+                // them here, otherwise every save would wipe previously computed vectors.
+                let preservedEmbeddings = (try? loadEmbeddingBlobs(database)) ?? [:]
+
                 try execute(database, sql: "DELETE FROM memory_fts")
                 try execute(database, sql: "DELETE FROM memories")
 
                 for item in items {
                     try insert(item, into: database)
                 }
+
+                guard !preservedEmbeddings.isEmpty else { return }
+                for item in items {
+                    if let blob = preservedEmbeddings[item.id.uuidString] {
+                        try updateEmbeddingBlob(blob, for: item.id.uuidString, in: database)
+                    }
+                }
             }
         }
     }
 
-    func searchItemIDs(matching rawQuery: String) throws -> [MemoryItem.ID] {
+    /// Stores (or overwrites) the embedding vector for a single memory.
+    func saveEmbedding(_ embedding: [Float], for id: UUID) throws {
+        guard !embedding.isEmpty else { return }
+        let blob = Self.data(from: embedding)
+        try withDatabase { database in
+            try updateEmbeddingBlob(blob, for: id.uuidString, in: database)
+        }
+    }
+
+    /// Loads every non-NULL embedding together with its memory id, for in-memory similarity.
+    func loadEmbeddingsForSearch() throws -> [(UUID, [Float])] {
+        try withDatabase { database in
+            try loadEmbeddingVectors(database)
+        }
+    }
+
+    /// Returns the ids of memories that already have an embedding (used to skip backfill work).
+    func loadEmbeddedItemIDs() throws -> [UUID] {
+        try withDatabase { database in
+            try fetchRows(
+                database,
+                sql: "SELECT id FROM memories WHERE embedding IS NOT NULL"
+            ) { statement in
+                try columnUUID(statement, index: 0)
+            }
+        }
+    }
+
+    /// Returns memory ids matching `rawQuery`.
+    ///
+    /// When `queryEmbedding` is provided, a vector similarity pass (cosine over all stored
+    /// embeddings, threshold 0.4, top-20) is fused with the lexical FTS5/LIKE pass using
+    /// Reciprocal Rank Fusion (k = 60). When it is `nil` (no API key / offline / not yet
+    /// computed), the result is lexical-only, preserving the original behaviour.
+    func searchItemIDs(
+        matching rawQuery: String,
+        queryEmbedding: [Float]? = nil
+    ) throws -> [MemoryItem.ID] {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
 
         return try withDatabase { database in
-            let ids = (try? searchFTS(database, query: query)) ?? []
-            if !ids.isEmpty, query.count >= 3 {
-                return ids
+            let lexicalIDs = try lexicalSearch(database, query: query)
+
+            guard let queryEmbedding, !queryEmbedding.isEmpty else {
+                return lexicalIDs
             }
 
-            let fallbackIDs = try searchLike(database, query: query)
-            return fallbackIDs.isEmpty ? ids : fallbackIDs
+            let vectorIDs = (try? vectorSearch(database, queryEmbedding: queryEmbedding)) ?? []
+            guard !vectorIDs.isEmpty else { return lexicalIDs }
+            guard !lexicalIDs.isEmpty else { return vectorIDs }
+
+            return Self.reciprocalRankFusion([lexicalIDs, vectorIDs])
         }
+    }
+
+    private func lexicalSearch(_ database: OpaquePointer, query: String) throws -> [MemoryItem.ID] {
+        let ids = (try? searchFTS(database, query: query)) ?? []
+        if !ids.isEmpty, query.count >= 3 {
+            return ids
+        }
+
+        let fallbackIDs = try searchLike(database, query: query)
+        return fallbackIDs.isEmpty ? ids : fallbackIDs
+    }
+
+    private func vectorSearch(
+        _ database: OpaquePointer,
+        queryEmbedding: [Float]
+    ) throws -> [MemoryItem.ID] {
+        let queryNorm = Self.norm(queryEmbedding)
+        guard queryNorm > 0 else { return [] }
+
+        let scored: [(id: UUID, score: Float)] = try loadEmbeddingVectors(database).compactMap { entry in
+            let similarity = Self.cosineSimilarity(queryEmbedding, entry.1, lhsNorm: queryNorm)
+            return similarity >= 0.4 ? (id: entry.0, score: similarity) : nil
+        }
+
+        return scored
+            .sorted { $0.score > $1.score }
+            .prefix(20)
+            .map(\.id)
     }
 
     private func insert(_ item: MemoryItem, into database: OpaquePointer) throws {
@@ -93,6 +174,111 @@ nonisolated final class MemorySQLiteStore {
             try bind(searchDocument.tags, to: statement, at: 5)
             try bind(searchDocument.entities, to: statement, at: 6)
             try stepDone(statement, database: database)
+        }
+    }
+
+    // MARK: - Embedding storage
+
+    private func updateEmbeddingBlob(
+        _ blob: Data,
+        for id: String,
+        in database: OpaquePointer
+    ) throws {
+        try withStatement(
+            database,
+            sql: "UPDATE memories SET embedding = ? WHERE id = ?"
+        ) { statement in
+            try bind(blob, to: statement, at: 1)
+            try bind(id, to: statement, at: 2)
+            try stepDone(statement, database: database)
+        }
+    }
+
+    private func loadEmbeddingBlobs(_ database: OpaquePointer) throws -> [String: Data] {
+        let rows = try fetchRows(
+            database,
+            sql: "SELECT id, embedding FROM memories WHERE embedding IS NOT NULL"
+        ) { statement -> (String, Data) in
+            let id = columnText(statement, index: 0)
+            let blob = try columnData(statement, index: 1)
+            return (id, blob)
+        }
+
+        return Dictionary(rows, uniquingKeysWith: { _, latest in latest })
+    }
+
+    private func loadEmbeddingVectors(_ database: OpaquePointer) throws -> [(UUID, [Float])] {
+        try fetchRows(
+            database,
+            sql: "SELECT id, embedding FROM memories WHERE embedding IS NOT NULL"
+        ) { statement -> (UUID, [Float])? in
+            guard let id = try? columnUUID(statement, index: 0) else { return nil }
+            let blob = try columnData(statement, index: 1)
+            let vector = Self.floats(from: blob)
+            return vector.isEmpty ? nil : (id, vector)
+        }
+        .compactMap { $0 }
+    }
+
+    // MARK: - Vector math
+
+    private static func data(from floats: [Float]) -> Data {
+        floats.withUnsafeBufferPointer { Data(buffer: $0) }
+    }
+
+    private static func floats(from data: Data) -> [Float] {
+        let count = data.count / MemoryLayout<Float>.stride
+        guard count > 0 else { return [] }
+        // Copy bytes into a properly aligned [Float] buffer; the source Data may not be
+        // 4-byte aligned, so an unaligned reinterpret-cast would be undefined behaviour.
+        var values = [Float](repeating: 0, count: count)
+        values.withUnsafeMutableBytes { destination in
+            data.copyBytes(to: destination, count: count * MemoryLayout<Float>.stride)
+        }
+        return values
+    }
+
+    private static func norm(_ vector: [Float]) -> Float {
+        var sum: Float = 0
+        for value in vector { sum += value * value }
+        return sum.squareRoot()
+    }
+
+    /// Cosine similarity. `lhsNorm` is the precomputed L2 norm of `lhs` (the query vector),
+    /// reused across every candidate to avoid recomputing it per comparison.
+    private static func cosineSimilarity(_ lhs: [Float], _ rhs: [Float], lhsNorm: Float) -> Float {
+        guard lhs.count == rhs.count, lhsNorm > 0 else { return 0 }
+        var dot: Float = 0
+        var rhsSquared: Float = 0
+        for index in 0..<lhs.count {
+            dot += lhs[index] * rhs[index]
+            rhsSquared += rhs[index] * rhs[index]
+        }
+        let denominator = lhsNorm * rhsSquared.squareRoot()
+        return denominator > 0 ? dot / denominator : 0
+    }
+
+    /// Reciprocal Rank Fusion over several ranked id lists. Score for an id is the sum over
+    /// lists of 1 / (k + rank). Ties break by best (earliest) rank, then by id for determinism.
+    static func reciprocalRankFusion(_ rankings: [[UUID]], k: Double = 60) -> [UUID] {
+        var scores: [UUID: Double] = [:]
+        var bestRank: [UUID: Int] = [:]
+
+        for ranking in rankings {
+            for (index, id) in ranking.enumerated() {
+                scores[id, default: 0] += 1.0 / (k + Double(index + 1))
+                bestRank[id] = min(bestRank[id] ?? Int.max, index)
+            }
+        }
+
+        return scores.keys.sorted { lhs, rhs in
+            let lhsScore = scores[lhs] ?? 0
+            let rhsScore = scores[rhs] ?? 0
+            if lhsScore != rhsScore { return lhsScore > rhsScore }
+            let lhsRank = bestRank[lhs] ?? Int.max
+            let rhsRank = bestRank[rhs] ?? Int.max
+            if lhsRank != rhsRank { return lhsRank < rhsRank }
+            return lhs.uuidString < rhs.uuidString
         }
     }
 
@@ -184,7 +370,8 @@ nonisolated final class MemorySQLiteStore {
                 updatedAt REAL NOT NULL,
                 title TEXT NOT NULL,
                 tags TEXT NOT NULL,
-                payload BLOB NOT NULL
+                payload BLOB NOT NULL,
+                embedding BLOB
             )
             """
         )
