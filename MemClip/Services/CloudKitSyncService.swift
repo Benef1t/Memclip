@@ -364,18 +364,9 @@ nonisolated final class CloudKitSyncService {
         return record
     }
 
-    /// Per voice-memo plan §4: recordings larger than this stay on the origin device and
-    /// only the transcript text syncs (m4a ≈ 0.5 MB/min, so the 10-minute cap keeps audio
-    /// well under this; the guard is a safety net for imported or legacy audio).
-    private static let maxAttachmentSyncBytes = 50 * 1_024 * 1_024
-
     private func attachmentRecords(for item: MemoryItem, existingRecords: [String: CKRecord]) -> [CKRecord] {
         item.attachments.compactMap { attachment in
             guard let localURL = attachment.localURL, fileManager.fileExists(atPath: localURL.path) else {
-                return nil
-            }
-
-            if attachment.kind == .audio, attachmentByteCount(of: attachment, at: localURL) > Self.maxAttachmentSyncBytes {
                 return nil
             }
 
@@ -391,14 +382,6 @@ nonisolated final class CloudKitSyncService {
             record[Schema.asset] = CKAsset(fileURL: localURL)
             return record
         }
-    }
-
-    private func attachmentByteCount(of attachment: CaptureAttachment, at url: URL) -> Int {
-        if let byteCount = attachment.byteCount {
-            return byteCount
-        }
-        let values = try? url.resourceValues(forKeys: [.fileSizeKey])
-        return values?.fileSize ?? 0
     }
 
     private func fetchRecord(recordID: CKRecord.ID, desiredKeys: [String]?) async throws -> CKRecord? {

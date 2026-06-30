@@ -129,7 +129,6 @@ nonisolated enum MemorySourceKind: String, Codable, CaseIterable, Identifiable {
     case file
     case pasteboard
     case manual
-    case voice
 
     var id: String { rawValue }
 
@@ -143,7 +142,6 @@ nonisolated enum MemorySourceKind: String, Codable, CaseIterable, Identifiable {
         case .file: String(localized: "文件")
         case .pasteboard: String(localized: "剪贴板")
         case .manual: String(localized: "手动")
-        case .voice: String(localized: "语音")
         }
     }
 
@@ -157,7 +155,6 @@ nonisolated enum MemorySourceKind: String, Codable, CaseIterable, Identifiable {
         case .file: "doc"
         case .pasteboard: "clipboard"
         case .manual: "square.and.pencil"
-        case .voice: "waveform"
         }
     }
 }
@@ -169,7 +166,6 @@ nonisolated enum CaptureQuality: String, Codable {
     case screenshotOCR
     case textOnly
     case limitedThumbnail
-    case voiceTranscript
     case unknown
 
     var label: String {
@@ -180,7 +176,6 @@ nonisolated enum CaptureQuality: String, Codable {
         case .screenshotOCR: String(localized: "截图 OCR")
         case .textOnly: String(localized: "文本")
         case .limitedThumbnail: String(localized: "缩略图受限")
-        case .voiceTranscript: String(localized: "语音转写")
         case .unknown: String(localized: "待判断")
         }
     }
@@ -235,7 +230,6 @@ nonisolated enum AttachmentKind: String, Codable {
     case webArchive
     case remoteImage
     case file
-    case audio
 
     var label: String {
         switch self {
@@ -246,7 +240,6 @@ nonisolated enum AttachmentKind: String, Codable {
         case .webArchive: String(localized: "网页")
         case .remoteImage: String(localized: "远程图片")
         case .file: String(localized: "文件")
-        case .audio: String(localized: "录音")
         }
     }
 }

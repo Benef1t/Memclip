@@ -223,85 +223,6 @@ private enum MemoryCardPrompt {
     """
 }
 
-private enum VoiceMemoPrompt {
-    static let developerInstructions = """
-    你是一个语音速记整理助手。用户会口述一段灵感、想法或备忘，系统已把语音转写成文字（可能包含口水词、语气词、重复、断句错误或个别识别错误）。你的任务是把这段转写整理成一张结构清晰的中文记忆卡片。
-
-    ---
-
-    ## 一、核心原则：只清洗，不扩写
-
-    - 默认**忠实保留用户原意**，只做"清洗"：去除"嗯""啊""那个""然后然后"等口水词与语气词，纠正明显的语音识别错误，按逻辑把内容分点，让它更易读。
-    - **禁止杜撰**用户没有表达的事实、数字、人名、结论。
-    - 如果用户原话本身就是发散的，照实保留，不要替他下判断。
-    - 转写明显残缺或自相矛盾处，保留可辨识部分，把不确定写入 limitations。
-
-    ## 二、输出字段
-
-    ### title
-    - 10-25 字中文短标题，概括这条速记的主题，像用户自己给灵感起的名字。
-
-    ### summary
-    - 一句自然中文（20-60 字），概括这条语音速记说了什么。
-
-    ### structuredMarkdown
-    使用 Markdown，**固定包含且仅包含以下两个二级标题，顺序不变**：
-
-    `## 核心想法`
-    - 忠实整理用户原话的要点（清洗后），用 - 项目符号分点。
-    - 这部分只能来自用户说的内容，不允许加入你的发挥。
-
-    `## 可延伸方向`
-    - 你基于"核心想法"提出的补充、联想、追问或下一步建议。
-    - 这部分是 AI 的发挥，必须与用户原意明确区分；如果实在没有可补充的，写一条"暂无明显延伸方向"即可。
-
-    两段之间空一行，视觉上清楚分开。总长度控制在 80-400 字。
-
-    ### tags
-    - 根据内容**自由生成** 1-5 个中文标签，不绑定任何固定词表，选最能代表这条速记主题的词。
-
-    ### entities
-    - 提取用户口述中有搜索价值的实体（人名、产品、公司、地点、项目名等），每个含 name 和 type。
-    - type 可选：person, organization, brand, product, platform, location, ticker, event, other。
-    - 没有明确实体时返回空数组 []。
-
-    ### limitations
-    - 列出转写中无法确认或可能识别错误的地方（如"某处人名疑似识别错误""有一句语义不完整"）。没有则返回空数组 []。
-
-    ---
-
-    ## 三、语言与格式
-
-    - 输出统一中文，英文专有名词保留英文。
-    - 严格输出 JSON，不要包裹在 Markdown code fence 中，不要输出任何 JSON 之外的文字。
-
-    单条输出：
-    {
-      "title": "string",
-      "summary": "string",
-      "structuredMarkdown": "string",
-      "tags": ["string"],
-      "entities": [{"name": "string", "type": "string"}],
-      "limitations": ["string"]
-    }
-
-    ## 四、输出前自检
-
-    1. structuredMarkdown 是否恰好包含 `## 核心想法` 与 `## 可延伸方向` 两个标题？
-    2. `## 核心想法` 里是否混入了用户没说的内容？→ 移到 `## 可延伸方向` 或删除。
-    3. 是否凭空补充了用户未表达的事实/数字/结论？→ 删除或移入 limitations。
-    4. 是否输出了 JSON 以外的内容（解释、code fence）？→ 删除。
-    """
-}
-
-enum MemoryEnrichmentPrompt {
-    static func developerInstructions(for item: MemoryItem) -> String {
-        item.sourceKind == .voice
-            ? VoiceMemoPrompt.developerInstructions
-            : MemoryCardPrompt.developerInstructions
-    }
-}
-
 struct AIEnrichmentService {
     private let appleClient = AppleIntelligenceTextClient()
     private let customClient = CustomVisionAPIClient()
@@ -358,25 +279,17 @@ struct AIEnrichmentService {
         }
 
         let cleanedEntities = cleaned(payload.entities)
-        let isVoice = item.sourceKind == .voice
-        // Voice memos keep their two-section markdown verbatim and use free-form tags
-        // (plan §5–§6); other sources run through taxonomy normalisation and heading cleanup.
-        let resolvedStructuredMarkdown = isVoice
-            ? payload.structuredMarkdown?.trimmedNonEmpty
-            : cleanedStructuredMarkdown(
-                payload.structuredMarkdown?.trimmedNonEmpty,
-                item: updated,
-                entities: cleanedEntities
-            )
-        let resolvedTags = isVoice
-            ? cleaned(payload.tags)
-            : MemoryTagTaxonomy.normalizedTags(from: payload.tags)
+        let cleanedStructuredMarkdown = cleanedStructuredMarkdown(
+            payload.structuredMarkdown?.trimmedNonEmpty,
+            item: updated,
+            entities: cleanedEntities
+        )
 
         updated.insight = AIInsight(
             summary: payload.summary?.trimmedNonEmpty ?? "",
-            structuredMarkdown: resolvedStructuredMarkdown,
+            structuredMarkdown: cleanedStructuredMarkdown,
             entities: cleanedEntities,
-            tags: resolvedTags,
+            tags: MemoryTagTaxonomy.normalizedTags(from: payload.tags),
             limitations: cleaned(payload.limitations)
         )
         updated.status = updated.insight.limitations.isEmpty ? .ready : .needsReview
@@ -418,21 +331,6 @@ struct AIEnrichmentService {
 
     private func applyingRemoteFailure(_ message: String, to item: MemoryItem) -> MemoryItem {
         var updated = item
-        // Voice memos keep their transcript (rawText) and title so the user still sees the
-        // recording's content and can retry / re-organise from the detail view (plan §8).
-        if item.sourceKind == .voice {
-            updated.insight = AIInsight(
-                summary: updated.insight.summary,
-                structuredMarkdown: updated.insight.structuredMarkdown,
-                entities: updated.insight.entities,
-                tags: updated.insight.tags,
-                limitations: [message]
-            )
-            updated.status = .failed
-            updated.updatedAt = Date()
-            return updated
-        }
-
         updated.title = "AI 处理失败"
         updated.insight = AIInsight(
             summary: message,
@@ -595,7 +493,7 @@ struct AppleIntelligenceTextClient {
         guard model.isAvailable else { return nil }
 
         do {
-            let session = LanguageModelSession(instructions: developerInstructions(for: item))
+            let session = LanguageModelSession(instructions: developerInstructions)
             let response = try await session.respond(to: promptText(for: item))
             return parsePayload(from: response.content)
         } catch {
@@ -606,8 +504,8 @@ struct AppleIntelligenceTextClient {
         #endif
     }
 
-    private func developerInstructions(for item: MemoryItem) -> String {
-        MemoryEnrichmentPrompt.developerInstructions(for: item)
+    private var developerInstructions: String {
+        MemoryCardPrompt.developerInstructions
     }
 
     private func promptText(for item: MemoryItem) -> String {
@@ -717,7 +615,7 @@ struct GeminiVisionAPIClient {
         return [
             "systemInstruction": [
                 "parts": [
-                    ["text": developerInstructions(for: item)]
+                    ["text": developerInstructions]
                 ]
             ],
             "contents": [
@@ -732,8 +630,8 @@ struct GeminiVisionAPIClient {
         ]
     }
 
-    private func developerInstructions(for item: MemoryItem) -> String {
-        MemoryEnrichmentPrompt.developerInstructions(for: item)
+    private var developerInstructions: String {
+        MemoryCardPrompt.developerInstructions
     }
 
     private func promptText(for item: MemoryItem) -> String {
@@ -955,7 +853,7 @@ struct CustomVisionAPIClient {
                     "content": [
                         [
                             "type": "input_text",
-                            "text": developerInstructions(for: item)
+                            "text": developerInstructions
                         ]
                     ]
                 ],
@@ -968,54 +866,18 @@ struct CustomVisionAPIClient {
         ]
 
         if configuration.provider == .openAI {
-            if item.sourceKind == .voice {
-                // Voice memos use free-form tags and a prompt-driven two-section markdown,
-                // so strict constrained decoding adds no value and has been observed to
-                // trigger OpenAI 500s on text-only requests. Plain JSON mode is enough;
-                // the voice prompt fully specifies the JSON shape.
-                body["text"] = [
-                    "format": [
-                        "type": "json_object"
-                    ]
+            body["text"] = [
+                "format": [
+                    "type": "json_schema",
+                    "name": "memory_card",
+                    "description": "中文截图记忆卡片。title、summary、structuredMarkdown 必须非空；structuredMarkdown 要像自然中文收藏笔记，不要像字段表格或机器摘要。",
+                    "strict": true,
+                    "schema": memoryCardJSONSchema
                 ]
-            } else {
-                body["text"] = [
-                    "format": [
-                        "type": "json_schema",
-                        "name": "memory_card",
-                        "description": "中文截图记忆卡片。title、summary、structuredMarkdown 必须非空；structuredMarkdown 要像自然中文收藏笔记，不要像字段表格或机器摘要。",
-                        "strict": true,
-                        "schema": jsonSchema(for: item)
-                    ]
-                ]
-            }
+            ]
         }
 
         return body
-    }
-
-    private func jsonSchema(for item: MemoryItem) -> [String: Any] {
-        item.sourceKind == .voice ? voiceMemoJSONSchema : memoryCardJSONSchema
-    }
-
-    /// Schema for voice memos: free-form tags (no taxonomy enum) and a two-section
-    /// markdown body (## 核心想法 / ## 可延伸方向). See voice-memo plan §5–§6.
-    private var voiceMemoJSONSchema: [String: Any] {
-        var schema = memoryCardJSONSchema
-        var properties = schema["properties"] as? [String: Any] ?? [:]
-        properties["structuredMarkdown"] = [
-            "type": "string",
-            "description": "非空。中文 Markdown，固定且仅包含两个二级标题，顺序为：## 核心想法（忠实清洗用户原话要点，去口水词、纠正识别错误、分点，不扩写不杜撰）；## 可延伸方向（你基于核心想法的补充或建议，与原意区分；没有则写一条“暂无明显延伸方向”）。两段之间空一行。总长 80-400 字。"
-        ]
-        properties["tags"] = [
-            "type": "array",
-            "description": "根据内容自由生成 1-5 个中文标签，不绑定固定词表。",
-            "items": [
-                "type": "string"
-            ]
-        ]
-        schema["properties"] = properties
-        return schema
     }
 
     private var memoryCardJSONSchema: [String: Any] {
@@ -1097,8 +959,8 @@ struct CustomVisionAPIClient {
         }
     }
 
-    private func developerInstructions(for item: MemoryItem) -> String {
-        MemoryEnrichmentPrompt.developerInstructions(for: item)
+    private var developerInstructions: String {
+        MemoryCardPrompt.developerInstructions
     }
 
     private func promptText(for item: MemoryItem) -> String {

@@ -304,11 +304,7 @@ struct OpenAIAudioTranscriptionService {
     private let model = "gpt-4o-mini-transcribe"
     private let maxUploadBytes = 25 * 1_024 * 1_024
 
-    /// Default prompt hint biases the model toward verbatim transcription. Callers
-    /// (e.g. voice memos) may pass their own hint.
-    nonisolated static let defaultPromptHint = "这是一段用户对当前记忆内容进行追问的语音，可能包含中英文技术词汇。请只转写原话。"
-
-    func transcribe(audioURL: URL, promptHint: String = OpenAIAudioTranscriptionService.defaultPromptHint) async throws -> String {
+    func transcribe(audioURL: URL) async throws -> String {
         let audioData = try Data(contentsOf: audioURL)
         guard audioData.count <= maxUploadBytes else {
             throw OpenAIAudioTranscriptionError.fileTooLarge
@@ -317,7 +313,7 @@ struct OpenAIAudioTranscriptionService {
         let configuration = await MainActor.run {
             AIProviderSettingsStore.currentConfiguration()
         }
-        let apiKey = configuration.voiceTranscriptionKey()
+        let apiKey = configuration.apiKey(for: .openAI).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else {
             throw OpenAIAudioTranscriptionError.missingAPIKey
         }
@@ -331,9 +327,7 @@ struct OpenAIAudioTranscriptionService {
         request.httpBody = multipartBody(
             boundary: boundary,
             audioData: audioData,
-            filename: audioURL.lastPathComponent,
-            mimeType: Self.mimeType(forPathExtension: audioURL.pathExtension),
-            promptHint: promptHint
+            filename: audioURL.lastPathComponent
         )
 
         let (data, response) = try await URLSession.shared.data(for: request)
@@ -352,42 +346,26 @@ struct OpenAIAudioTranscriptionService {
         return text
     }
 
-    private func multipartBody(
-        boundary: String,
-        audioData: Data,
-        filename: String,
-        mimeType: String,
-        promptHint: String
-    ) -> Data {
+    private func multipartBody(boundary: String, audioData: Data, filename: String) -> Data {
         var body = Data()
         appendFormField(name: "model", value: model, boundary: boundary, to: &body)
         appendFormField(name: "response_format", value: "text", boundary: boundary, to: &body)
         appendFormField(
             name: "prompt",
-            value: promptHint,
+            value: "这是一段用户对当前记忆内容进行追问的语音，可能包含中英文技术词汇。请只转写原话。",
             boundary: boundary,
             to: &body
         )
         appendFileField(
             name: "file",
-            filename: filename.isEmpty ? "audio.wav" : filename,
-            mimeType: mimeType,
+            filename: filename.isEmpty ? "follow-up.wav" : filename,
+            mimeType: "audio/wav",
             data: audioData,
             boundary: boundary,
             to: &body
         )
         appendString("--\(boundary)--\r\n", to: &body)
         return body
-    }
-
-    private static func mimeType(forPathExtension pathExtension: String) -> String {
-        switch pathExtension.lowercased() {
-        case "m4a", "mp4", "aac": return "audio/m4a"
-        case "mp3": return "audio/mpeg"
-        case "wav": return "audio/wav"
-        case "caf": return "audio/x-caf"
-        default: return "audio/wav"
-        }
     }
 
     private func appendFormField(name: String, value: String, boundary: String, to body: inout Data) {
